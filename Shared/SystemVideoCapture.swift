@@ -68,7 +68,6 @@ final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
 
     let session = AVCaptureSession()
 
-    private let require4K60: Bool
     private let queue = DispatchQueue(label: "CaptureRGBProbe.video")
     private let output = AVCaptureVideoDataOutput()
     private var publish: (@Sendable (Event) -> Void)?
@@ -80,13 +79,11 @@ final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private var lastFormatKey: String?
 #if os(macOS)
     private let log = Logger(subsystem: "CaptureRGBProbe", category: "system-video")
-    private var systemFormatReady = false
+    private var requestedSystemFormat: ProbeFormat?
+    private var systemFallback: ProbeFormat?
+    private var receivedSystemFrame = false
+    private var loggedUnexpectedDimensions = false
 #endif
-
-    init(require4K60: Bool = false) {
-        self.require4K60 = require4K60
-        super.init()
-    }
 
     static func connectedCaptureDevice() -> AVCaptureDevice? {
         AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .video, position: .unspecified)
@@ -133,15 +130,16 @@ final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
 #if os(macOS)
-        var requestedFormat: Int?
+        var preferred: ProbeFormat?
+        var fallback: ProbeFormat?
 #endif
         defer {
             session.commitConfiguration()
 #if os(macOS)
-            if let requestedFormat {
+            if let preferred {
                 // Starting a macOS session can reset the device to its session preset.
                 session.startRunning()
-                useFormat(requestedFormat)
+                startSystemFormat(preferred, fallback: fallback)
             }
 #else
             if device != nil { session.startRunning() }
@@ -184,23 +182,27 @@ final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                     supports60: ranges.contains { $0.minFrameRate <= 60.01 && $0.maxFrameRate >= 59.9 }
                 )
             }
+            let best1080p60 = formats.filter(\.is1080p60).max(by: { $0.priority < $1.priority })
+#if os(macOS)
+            let best4K60 = formats.filter(\.is4K60).max(by: { $0.priority < $1.priority })
+            guard let best = best4K60 ?? best1080p60 else {
+                publish?(.failure("No 4K60 or 1080p60 camera format"))
+                return
+            }
+            preferred = best
+            fallback = best.is4K60 ? best1080p60 : nil
+#else
             guard let best = formats.max(by: { $0.priority < $1.priority }) else {
                 publish?(.failure("No camera formats"))
                 return
             }
-            guard !require4K60 || best.is4K60 else {
-                publish?(.failure("No 4K60 camera format"))
-                return
-            }
+#endif
             device = available
             publish?(.device(available.localizedName, formats, best.id))
-#if os(macOS)
-            requestedFormat = best.id
-#else
+#if !os(macOS)
             useFormat(best.id)
-            if !require4K60, best.is4K60,
-               let fallback = formats.filter(\.is1080p60).max(by: { $0.priority < $1.priority }) {
-                checkStartupRate(fallback: fallback.id)
+            if best.is4K60, let best1080p60 {
+                checkStartupRate(fallback: best1080p60.id)
             }
 #endif
         } catch {
@@ -208,6 +210,46 @@ final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
     }
 
+#if os(macOS)
+    private func startSystemFormat(_ format: ProbeFormat, fallback: ProbeFormat? = nil) {
+        requestedSystemFormat = format
+        systemFallback = fallback
+        receivedSystemFrame = false
+        loggedUnexpectedDimensions = false
+        guard useFormat(format.id, reportFailure: fallback == nil) else {
+            if fallback != nil { switchSystemTo1080p() }
+            return
+        }
+        let check = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.fallbackCheck = nil
+            if !self.receivedSystemFrame {
+                self.systemFormatFailed("No frames received at \(format.dimensions)")
+            } else if format.is4K60, (self.measuredFPS ?? 0) < 55 {
+                self.systemFormatFailed("4K60 startup rate below 55 fps")
+            }
+        }
+        fallbackCheck = check
+        queue.asyncAfter(deadline: .now() + .seconds(8), execute: check)
+    }
+
+    private func systemFormatFailed(_ reason: String) {
+        fallbackCheck?.cancel()
+        fallbackCheck = nil
+        if systemFallback != nil {
+            log.notice("4K60 failed: \(reason, privacy: .public)")
+            switchSystemTo1080p()
+        } else {
+            publish?(.failure(reason))
+        }
+    }
+
+    private func switchSystemTo1080p() {
+        guard let fallback = systemFallback else { return }
+        publish?(.fallback(fallback.id))
+        startSystemFormat(fallback)
+    }
+#else
     private func checkStartupRate(fallback: Int) {
         let check = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -220,8 +262,14 @@ final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         queue.asyncAfter(deadline: .now() + .seconds(8), execute: check)
     }
 
-    private func useFormat(_ index: Int) {
-        guard let device, device.formats.indices.contains(index) else { return }
+#endif
+
+    @discardableResult
+    private func useFormat(_ index: Int, reportFailure: Bool = true) -> Bool {
+        guard let device, device.formats.indices.contains(index) else {
+            if reportFailure { publish?(.failure("Requested camera format is unavailable")) }
+            return false
+        }
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
@@ -235,16 +283,15 @@ final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 device.activeVideoMinFrameDuration = duration
                 device.activeVideoMaxFrameDuration = duration
             }
-#if os(macOS)
-            systemFormatReady = false
-#endif
             lastFormatKey = nil
             firstPTS = nil
             frames = 0
             measuredFPS = nil
             publish?(.reading)
+            return true
         } catch {
-            publish?(.failure(error.localizedDescription))
+            if reportFailure { publish?(.failure(error.localizedDescription)) }
+            return false
         }
     }
 
@@ -255,18 +302,21 @@ final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         let width = CVPixelBufferGetWidth(image)
         let height = CVPixelBufferGetHeight(image)
 #if os(macOS)
+        guard let requested = requestedSystemFormat else { return }
         let activeSize = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-        guard !require4K60 || (activeSize.width == 3840 && activeSize.height == 2160 && width == 3840 && height == 2160) else {
-            if systemFormatReady {
-                publish?(.failure("System capture left 4K"))
-                systemFormatReady = false
-            } else if lastFormatKey == nil {
-                log.notice("Waiting for 4K buffers; received \(width, privacy: .public)×\(height, privacy: .public) \(pixelName(code), privacy: .public)")
-                lastFormatKey = "waiting"
+        guard width == Int(requested.width), height == Int(requested.height),
+              activeSize.width == requested.width, activeSize.height == requested.height else {
+            if receivedSystemFrame,
+               activeSize.width != requested.width || activeSize.height != requested.height {
+                receivedSystemFrame = false
+                systemFormatFailed("System capture left \(requested.dimensions)")
+            } else if !loggedUnexpectedDimensions {
+                log.notice("Waiting for \(requested.dimensions, privacy: .public), received \(width, privacy: .public)×\(height, privacy: .public)")
+                loggedUnexpectedDimensions = true
             }
             return
         }
-        systemFormatReady = true
+        receivedSystemFrame = true
 #endif
         let transfer = attachment(image, kCVImageBufferTransferFunctionKey)
         let primaries = attachment(image, kCVImageBufferColorPrimariesKey)

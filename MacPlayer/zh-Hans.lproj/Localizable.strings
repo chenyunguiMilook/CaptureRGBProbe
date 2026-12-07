@@ -15,8 +15,9 @@
 "Waiting for XRGB24" = "等待 XRGB24 画面";
 "Waiting for a USB capture card" = "等待连接 USB 采集卡";
 "Checking for 4K60" = "正在检查 4K60";
+"Switching to 1080p60" = "正在切换到 1080p60";
 "Prefer 4K60" = "优先 4K60";
-"Hagibis 4K · 2160p60 · %@ · SDR" = "Hagibis 4K · 2160p60 · %@ · SDR";
+"Hagibis 4K · %@ · %@ · SDR" = "Hagibis 4K · %@ · %@ · SDR";
 "Microphone access is required" = "需要麦克风权限";
 "No USB audio input" = "没有 USB 音频输入";
 "Waiting for P010" = "等待 10 位 P010 画面";

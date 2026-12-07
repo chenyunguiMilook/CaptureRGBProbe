@@ -7,13 +7,13 @@ import SwiftUI
 final class MacSystemVideo: ObservableObject {
     @Published private(set) var receiving = false
     @Published private(set) var status = String(localized: "Waiting for a USB capture card")
-    private let capture = VideoProbe(require4K60: true)
+    private let capture = VideoProbe()
     private var unavailable = false
     private var attempt = UUID()
     private let log = Logger(subsystem: "CaptureRGBProbe", category: "system-video")
 
     var session: AVCaptureSession { capture.session }
-    var isPlaying: Bool { receiving && !unavailable && session.isRunning }
+    var isActive: Bool { !unavailable && session.isRunning }
 
     static func cardConnected() -> Bool {
         guard let matching = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary? else { return false }
@@ -49,7 +49,7 @@ final class MacSystemVideo: ObservableObject {
             }
         }
         capture.refresh()
-        for _ in 0..<40 {
+        for _ in 0..<80 {
             if receiving || unavailable { break }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return false }
@@ -69,12 +69,9 @@ final class MacSystemVideo: ObservableObject {
         case .frame(_, let format, let width, let height, _, _, _, _, _, _):
             let pixelFormat = pixelName(format)
             log.notice("System capture: \(width, privacy: .public)×\(height, privacy: .public) \(pixelFormat, privacy: .public)")
-            guard width == 3840, height == 2160 else {
-                unavailable = true
-                return
-            }
             receiving = true
-            status = String(localized: "Hagibis 4K · 2160p60 · \(pixelFormat) · SDR")
+            let mode = height == 2160 ? "2160p60" : "1080p60"
+            status = String(localized: "Hagibis 4K · \(mode) · \(pixelFormat) · SDR")
         case .device(_, let modes, let preferred):
             if let selection = modes.first(where: { $0.id == preferred }) {
                 log.notice("Requesting system camera mode \(selection.label, privacy: .public)")
@@ -82,13 +79,18 @@ final class MacSystemVideo: ObservableObject {
         case .rate(let count, let duration):
             let fps = Double(count - 1) / duration
             log.notice("System capture measured \(fps, format: .fixed(precision: 2), privacy: .public) fps")
-            if fps < 55 { unavailable = true }
         case .failure(let reason):
+            receiving = false
             unavailable = true
-            log.notice("4K60 unavailable: \(reason, privacy: .public)")
+            log.notice("System capture unavailable: \(reason, privacy: .public)")
         case .absent:
+            receiving = false
             unavailable = true
-        case .reading, .fallback:
+        case .fallback:
+            log.notice("Falling back to system 1080p60")
+            receiving = false
+            status = String(localized: "Switching to 1080p60")
+        case .reading:
             break
         }
     }

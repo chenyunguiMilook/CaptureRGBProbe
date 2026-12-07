@@ -156,7 +156,7 @@ private struct MacPlayerView: View {
                 }
                 guard !Task.isCancelled else { return }
                 if await systemVideo.start() {
-                    while !Task.isCancelled && systemVideo.isPlaying && MacSystemVideo.cardConnected() {
+                    while !Task.isCancelled && systemVideo.isActive && MacSystemVideo.cardConnected() {
                         try? await Task.sleep(for: .seconds(1))
                     }
                 }
