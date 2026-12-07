@@ -10,6 +10,7 @@ final class MacCaptureAudio: ObservableObject {
     }
     @Published private(set) var status = String(localized: "Audio is off")
     private var engine: AVAudioEngine?
+    private var systemInput: SystemAudioInput?
     private var outputID: AudioObjectID?
     private var meterInstalled = false
     private let log = Logger(subsystem: "CaptureRGBProbe", category: "audio")
@@ -22,8 +23,12 @@ final class MacCaptureAudio: ObservableObject {
     func updateRoute(_ region: MacCaptureRegion) {
         let output = Self.deviceProperty(AudioObjectID(kAudioObjectSystemObject),
                                          kAudioHardwarePropertyDefaultOutputDevice)
-        if engine?.isRunning == true, outputID == output { return }
+        if engine?.isRunning == true, systemInput == nil, outputID == output { return }
         resetEngine()
+        startPlayback(region, output: output)
+    }
+
+    private func startPlayback(_ region: MacCaptureRegion, output: AudioObjectID?) {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else { return }
         let candidate = AVAudioEngine()
         let cursor = USBPlaybackCursor(region: region)
@@ -31,8 +36,45 @@ final class MacCaptureAudio: ObservableObject {
             cursor.render(count: count, buffers: buffers)
         }
         candidate.attach(source)
+        candidate.connect(source, to: candidate.mainMixerNode, format: format)
+        start(candidate, output: output)
+    }
+
+    func authorizeSystemInput() async -> Bool {
+        let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+        guard !Task.isCancelled else { return false }
+        if !allowed { status = String(localized: "Microphone access is required") }
+        return allowed
+    }
+
+    func updateSystemRoute() {
+        guard let device = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external],
+                                                            mediaType: .audio, position: .unspecified).devices.first(where: {
+            $0.localizedName.localizedCaseInsensitiveContains("Hagibis")
+        }) else {
+            resetEngine()
+            status = String(localized: "No USB audio input")
+            return
+        }
+        let output = Self.deviceProperty(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice)
+        if engine?.isRunning == true, systemInput?.deviceID == device.uniqueID, outputID == output { return }
+        resetEngine()
+        do {
+            guard let input = try SystemAudioInput(device: device) else {
+                status = String(localized: "Could not start USB audio")
+                return
+            }
+            systemInput = input
+            input.start()
+            startPlayback(input.region, output: output)
+        } catch {
+            status = String(localized: "Could not start USB audio")
+            log.error("USB audio input: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func start(_ candidate: AVAudioEngine, output: AudioObjectID?) {
         let mixer = candidate.mainMixerNode
-        candidate.connect(source, to: mixer, format: format)
         mixer.outputVolume = Float(volume)
         do {
             try candidate.start()
@@ -41,7 +83,8 @@ final class MacCaptureAudio: ObservableObject {
             let actualOutput = candidate.outputNode.audioUnit.flatMap(Self.currentDevice) ?? output
             let name = actualOutput.flatMap(Self.deviceName) ?? String(localized: "System output")
             status = String(localized: "Audio output: \(name)")
-            log.notice("Hagibis USB stereo PCM playback → \(name, privacy: .public)")
+            let inputKind = systemInput == nil ? "direct USB PCM" : "system USB audio"
+            log.notice("Hagibis \(inputKind, privacy: .public) → \(name, privacy: .public)")
             let outputFormat = mixer.outputFormat(forBus: 0)
             if outputFormat.sampleRate > 0, outputFormat.channelCount > 0,
                outputFormat.commonFormat == .pcmFormatFloat32 {
@@ -64,6 +107,8 @@ final class MacCaptureAudio: ObservableObject {
     }
 
     private func resetEngine() {
+        systemInput?.stop()
+        systemInput = nil
         if meterInstalled {
             engine?.mainMixerNode.removeTap(onBus: 0)
             meterInstalled = false
@@ -97,6 +142,59 @@ final class MacCaptureAudio: ObservableObject {
     private static func property(_ selector: AudioObjectPropertySelector,
                                  scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    }
+}
+
+private final class SystemAudioInput: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+    let deviceID: String
+    let region: MacCaptureRegion
+    private let session = AVCaptureSession()
+    private let queue = DispatchQueue(label: "CaptureRGBProbe.systemAudio")
+
+    init?(device: AVCaptureDevice) throws {
+        guard let region = MacCaptureRegion() else { return nil }
+        self.region = region
+        deviceID = device.uniqueID
+        super.init()
+
+        let input = try AVCaptureDeviceInput(device: device)
+        let output = AVCaptureAudioDataOutput()
+        guard session.canAddInput(input), session.canAddOutput(output) else { return nil }
+        session.beginConfiguration()
+        session.addInput(input)
+        session.addOutput(output)
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        output.setSampleBufferDelegate(self, queue: queue)
+        session.commitConfiguration()
+    }
+
+    func start() {
+        queue.async { self.session.startRunning() }
+    }
+
+    func stop() {
+        queue.async { self.session.stopRunning() }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let description = sample.formatDescription,
+              let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+              format.mFormatID == kAudioFormatLinearPCM, format.mSampleRate == 48_000,
+              format.mChannelsPerFrame == 2, format.mBitsPerChannel == 16, format.mBytesPerFrame == 4,
+              format.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+              format.mFormatFlags & (kAudioFormatFlagIsBigEndian | kAudioFormatFlagIsNonInterleaved) == 0 else { return }
+        try? sample.withAudioBufferList { buffers, _ in
+            guard buffers.count == 1, let data = buffers[0].mData?.assumingMemoryBound(to: UInt8.self) else { return }
+            CaptureWriteStereo(region.memory, data, buffers[0].mDataByteSize / 4)
+        }
     }
 }
 

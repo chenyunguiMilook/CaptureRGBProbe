@@ -26,6 +26,7 @@ targets:
       - path: ../Shared/Assets.xcassets
       - path: ../Shared/PlaybackControls.swift
       - path: ../Shared/PlaybackPeakMeter.swift
+      - path: ../Shared/SystemVideoCapture.swift
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "2"
@@ -92,7 +93,7 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: ../MacPlayer
-        excludes: [Info.plist]
+        excludes: [Info.plist, Mac.entitlements]
       - path: ../Shared
         excludes: [FrameStream.h, DriverFrames.h, MacCaptureMemory.h]
       - path: ../MacService/BridgeAPI.swift
@@ -104,6 +105,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe.DriverLab
         PRODUCT_NAME: CaptureRGBProbe
         INFOPLIST_FILE: ../MacPlayer/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ../MacPlayer/Mac.entitlements
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
         ARCHS: arm64

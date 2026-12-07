@@ -13,6 +13,12 @@
 "Audio output: %@" = "音频输出：%@";
 "System output" = "系统输出";
 "Waiting for XRGB24" = "等待 XRGB24 画面";
+"Waiting for a USB capture card" = "等待连接 USB 采集卡";
+"Checking for 4K60" = "正在检查 4K60";
+"Prefer 4K60" = "优先 4K60";
+"Hagibis 4K · 2160p60 · %@ · SDR" = "Hagibis 4K · 2160p60 · %@ · SDR";
+"Microphone access is required" = "需要麦克风权限";
+"No USB audio input" = "没有 USB 音频输入";
 "Waiting for P010" = "等待 10 位 P010 画面";
 "HDR10 (requires PQ input)" = "HDR10（需要 PQ 输入）";
 "Hagibis 4K · P010 · 1080p60 · HDR10 (PQ)" = "Hagibis 4K · P010 · 1080p60 · HDR10（PQ）";
