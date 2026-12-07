@@ -35,7 +35,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe.DriverLab
         PRODUCT_NAME: CaptureRGBProbe
         MARKETING_VERSION: "0.2"
-        CURRENT_PROJECT_VERSION: "5"
+        CURRENT_PROJECT_VERSION: "6"
         INFOPLIST_FILE: ../AppleProbe/Info.plist
   CaptureDriverProbe:
     type: application

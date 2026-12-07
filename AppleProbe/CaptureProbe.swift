@@ -30,8 +30,16 @@ struct ProbeFormat: Identifiable {
         return "\(summary(fps: supports60 ? 60 : maxFPS)) · \(format)"
     }
 
+    var is4K60: Bool { width == 3840 && height == 2160 && supports60 }
+    var is1080p60: Bool { width == 1920 && height == 1080 && supports60 }
+
     var priority: Int {
-        guard width == 1920, height == 1080, supports60 else { return 0 }
+        if is4K60 { return 20 + pixelFormatPriority }
+        if is1080p60 { return 10 + pixelFormatPriority }
+        return 0
+    }
+
+    private var pixelFormatPriority: Int {
         switch code {
         case kCVPixelFormatType_422YpCbCr8_yuvs: return 6
         case kCVPixelFormatType_422YpCbCr8: return 5
@@ -288,7 +296,10 @@ final class CaptureProbe: ObservableObject {
         case .reading:
             resetSignal()
             videoStatus = String(localized: "Reading the native pixel format…")
-        case let .frame(active, buffer, transfer, primaries, matrix, hdr, rgb, tenBit):
+        case .fallback(let index):
+            selected = index
+            record("4K60 preview fell back to 1080p60")
+        case let .frame(active, buffer, width, height, transfer, primaries, matrix, hdr, rgb, tenBit):
             isHDR = hdr != .none
             rgbStatus = rgb ? String(localized: "Detected") : String(localized: "Unavailable in current mode")
             hdrStatus = isHDR ? String(localized: "Detected") : String(localized: "Unavailable in current mode")
@@ -314,7 +325,7 @@ final class CaptureProbe: ObservableObject {
             }
             signalStatus = label
             videoStatus = "\(label) (\(pixelName(buffer)))"
-            record("Native frame: active=\(pixelName(active)) buffer=\(pixelName(buffer)) transfer=\(transfer) primaries=\(primaries) matrix=\(matrix)")
+            record("Native frame: \(width)×\(height) active=\(pixelName(active)) buffer=\(pixelName(buffer)) transfer=\(transfer) primaries=\(primaries) matrix=\(matrix)")
         case let .rate(frames, duration):
             let fps = Double(frames - 1) / duration
             activeFPS = fps
@@ -354,7 +365,8 @@ private final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     enum Event: Sendable {
         case absent, reading
         case device(String, [ProbeFormat], Int)
-        case frame(FourCharCode, FourCharCode, String, String, String, HDR, Bool, Bool)
+        case fallback(Int)
+        case frame(FourCharCode, FourCharCode, Int, Int, String, String, String, HDR, Bool, Bool)
         case rate(Int, Double)
         case failure(String)
     }
@@ -367,7 +379,8 @@ private final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private var device: AVCaptureDevice?
     private var firstPTS: Double?
     private var frames = 0
-    private var reportedRate = false
+    private var measuredFPS: Double?
+    private var fallbackCheck: DispatchWorkItem?
     private var lastFormatKey: String?
 
     func refresh() {
@@ -375,13 +388,19 @@ private final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     }
 
     func select(_ index: Int) {
-        queue.async { self.useFormat(index) }
+        queue.async {
+            self.fallbackCheck?.cancel()
+            self.fallbackCheck = nil
+            self.useFormat(index)
+        }
     }
 
     private func configure() {
         let devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .video, position: .unspecified).devices
         let available = devices.first { $0.localizedName.localizedCaseInsensitiveContains("Hagibis") }
         if session.isRunning, let device, available?.uniqueID == device.uniqueID { return }
+        fallbackCheck?.cancel()
+        fallbackCheck = nil
         if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
         defer {
@@ -430,9 +449,24 @@ private final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             device = available
             publish?(.device(available.localizedName, formats, best.id))
             useFormat(best.id)
+            if best.is4K60, let fallback = formats.filter(\.is1080p60).max(by: { $0.priority < $1.priority }) {
+                checkStartupRate(fallback: fallback.id)
+            }
         } catch {
             publish?(.failure(error.localizedDescription))
         }
+    }
+
+    private func checkStartupRate(fallback: Int) {
+        let check = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.fallbackCheck = nil
+            guard self.frames == 0 || (self.measuredFPS ?? 60) < 55 else { return }
+            self.publish?(.fallback(fallback))
+            self.useFormat(fallback)
+        }
+        fallbackCheck = check
+        queue.asyncAfter(deadline: .now() + .seconds(8), execute: check)
     }
 
     private func useFormat(_ index: Int) {
@@ -453,7 +487,7 @@ private final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             lastFormatKey = nil
             firstPTS = nil
             frames = 0
-            reportedRate = false
+            measuredFPS = nil
             publish?(.reading)
         } catch {
             publish?(.failure(error.localizedDescription))
@@ -467,7 +501,9 @@ private final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         let transfer = attachment(image, kCVImageBufferTransferFunctionKey)
         let primaries = attachment(image, kCVImageBufferColorPrimariesKey)
         let matrix = attachment(image, kCVImageBufferYCbCrMatrixKey)
-        let key = "\(code):\(active):\(transfer):\(primaries):\(matrix)"
+        let width = CVPixelBufferGetWidth(image)
+        let height = CVPixelBufferGetHeight(image)
+        let key = "\(width)×\(height):\(code):\(active):\(transfer):\(primaries):\(matrix)"
         if key != lastFormatKey {
             lastFormatKey = key
             let tenBit = [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarFullRange].contains(code)
@@ -480,15 +516,15 @@ private final class VideoProbe: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             } else {
                 hdr = .none
             }
-            publish?(.frame(active, code, transfer, primaries, matrix, hdr, rgb, tenBit))
+            publish?(.frame(active, code, width, height, transfer, primaries, matrix, hdr, rgb, tenBit))
         }
-        guard !reportedRate else { return }
+        guard measuredFPS == nil else { return }
         let timestamp = sample.presentationTimeStamp.seconds
         guard timestamp.isFinite else { return }
         if firstPTS == nil { firstPTS = timestamp }
         frames += 1
         if let firstPTS, timestamp > firstPTS + 5 {
-            reportedRate = true
+            measuredFPS = Double(frames - 1) / (timestamp - firstPTS)
             publish?(.rate(frames, timestamp - firstPTS))
         }
     }
