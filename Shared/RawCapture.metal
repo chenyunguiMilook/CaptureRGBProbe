@@ -9,7 +9,8 @@ struct Vertex {
 vertex Vertex captureVertex(uint id [[vertex_id]], constant float2 &size [[buffer(0)]])
 {
     const float2 position = float2(id & 1, id >> 1);
-    return {float4((position * 2 - 1) * size, 0, 1), float2(position.x, 1 - position.y)};
+    // The UVC RGB24 payload stores the bottom scanline first.
+    return {float4((position * 2 - 1) * size, 0, 1), position};
 }
 
 fragment float4 captureFragment(Vertex input [[stage_in]], const device uchar *pixels [[buffer(0)]])

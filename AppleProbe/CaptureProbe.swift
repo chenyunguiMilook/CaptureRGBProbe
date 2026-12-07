@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 import SwiftUI
 
 private func pixelName(_ value: FourCharCode) -> String {
@@ -62,6 +63,8 @@ final class CaptureProbe: ObservableObject {
     private var report: [String] = []
     private var prepared = false
     private var routedInput: String?
+    private var playbackMeterInstalled = false
+    private var audioGeneration = 0
 
     var session: AVCaptureSession { video.session }
     var selectedFormat: ProbeFormat? { formats.first { $0.id == selected } }
@@ -204,6 +207,7 @@ final class CaptureProbe: ObservableObject {
             audioEngine.mainMixerNode.outputVolume = Float(volume)
             routedInput = usb.uid
             try audioEngine.start()
+            installPlaybackMeter()
             reportAudioRoute()
         } catch {
             stopAudioEngine()
@@ -212,7 +216,34 @@ final class CaptureProbe: ObservableObject {
         }
     }
 
+    private func installPlaybackMeter() {
+        let mixer = audioEngine.mainMixerNode
+        let format = mixer.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32 else {
+            return
+        }
+        let generation = audioGeneration
+        let meter = PlaybackPeakMeter(sampleRate: format.sampleRate)
+        mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+            guard let measurement = meter.measure(buffer) else { return }
+            Task { @MainActor in
+                guard let self, self.audioGeneration == generation else { return }
+                if measurement > 0 {
+                    self.record(String(format: "Audio playback peak (after app volume): %.1f dBFS", 20 * log10(measurement)))
+                } else {
+                    self.record("Audio playback: silence during the first three seconds")
+                }
+            }
+        }
+        playbackMeterInstalled = true
+    }
+
     private func stopAudioEngine() {
+        audioGeneration += 1
+        if playbackMeterInstalled {
+            audioEngine.mainMixerNode.removeTap(onBus: 0)
+            playbackMeterInstalled = false
+        }
         audioEngine.stop()
         if routedInput != nil {
             audioEngine.disconnectNodeOutput(audioEngine.inputNode)
@@ -299,6 +330,44 @@ final class CaptureProbe: ObservableObject {
         } catch {
             print("Could not write probe.txt: \(error)")
         }
+    }
+}
+
+// A single audio tap owns this meter. It keeps only a peak and a sample count.
+private final class PlaybackPeakMeter: @unchecked Sendable {
+    private let sampleRate: Double
+    private var frames = 0
+    private var peak: Float = 0
+    private var reportedSilence = false
+    private var reportedSignal = false
+
+    init(sampleRate: Double) {
+        self.sampleRate = sampleRate
+    }
+
+    func measure(_ buffer: AVAudioPCMBuffer) -> Float? {
+        guard !reportedSignal, let samples = buffer.floatChannelData, buffer.frameLength > 0 else {
+            return nil
+        }
+        let channels = Int(buffer.format.channelCount)
+        let interleaved = buffer.format.isInterleaved
+        let frameCount = Int(buffer.frameLength)
+        let valueCount = vDSP_Length(interleaved ? channels * frameCount : frameCount)
+        for channel in 0..<(interleaved ? 1 : channels) {
+            var channelPeak: Float = 0
+            vDSP_maxmgv(samples[channel], 1, &channelPeak, valueCount)
+            peak = max(peak, channelPeak)
+        }
+        frames += frameCount
+        if Double(frames) >= sampleRate, peak > 0 {
+            reportedSignal = true
+            return peak
+        }
+        if Double(frames) >= sampleRate * 3, !reportedSilence {
+            reportedSilence = true
+            return 0
+        }
+        return nil
     }
 }
 

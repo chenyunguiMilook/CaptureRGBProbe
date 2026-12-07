@@ -15,6 +15,8 @@ CaptureRGBProbe 是一个面向 Hagibis 4K（USB `048d:9335`）的 HDMI 全屏�
 
 前三项直接 USB 实测中，USB 帧大小为 6,220,800 字节，校验拒收帧为零。产品标称的 **XRGB24** 对应本设备 UVC 格式 5 的 `MEDIASUBTYPE_RGB24`。全屏播放器使用格式 5，由 Metal 直接读取打包的 24 位颜色分量。分量进入显示时保持完整的空间分辨率。采集卡是否在内部改写 HDMI 输入的原始色度，仍需要已知 HDMI 测试图进行校验。
 
+iPad 合并版也已完成播放实测。横屏下 Metal 成功显示原生 RGB24，按底行优先排列读取后画面方向正确。播放时 Hagibis 音频路由到 iPad 扬声器，测试片段的混音器峰值为 −34.8 dBFS。音量诊断只记录电平数值。
+
 P010 实采证明 Mac 可收到 10 位数据。采集卡的静态 UVC 色彩描述给出 BT.709，现有测试没有确认 PQ 或 HLG。默认的 XRGB24 播放路径按 SDR 显示。用已知 HDR 源验证输入、传递函数和显示，才是 HDR 的验收条件。 [USB 视频类色彩描述规范](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/7/f/f/7ff6c10d83d18060ad3fd0c816537e09314a0035.pdf#page=83)
 
 ## 构建和运行
