@@ -27,7 +27,7 @@ struct CaptureProbeApp: App {
 private struct PlayerView: View {
     @ObservedObject var probe: CaptureProbe
     @AppStorage("fillPreview") private var fillPreview = false
-    @AppStorage("automaticHDR") private var automaticHDR = true
+    @AppStorage("automaticHDR") private var automaticHDR = false
     @State private var controlsVisible = true
     @State private var diagnosticsVisible = false
     @State private var controlsActivity = 0

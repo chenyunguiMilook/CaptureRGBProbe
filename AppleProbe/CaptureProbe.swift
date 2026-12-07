@@ -26,15 +26,19 @@ struct ProbeFormat: Identifiable {
     }
 
     var label: String {
-        "\(summary(fps: maxFPS)) · \(pixelName(code))"
+        let format = code == kCVPixelFormatType_422YpCbCr8_yuvs ? "YUY2" : pixelName(code)
+        return "\(summary(fps: supports60 ? 60 : maxFPS)) · \(format)"
     }
 
     var priority: Int {
         guard width == 1920, height == 1080, supports60 else { return 0 }
         switch code {
-        case kCVPixelFormatType_24RGB, kCVPixelFormatType_24BGR: return 3
+        case kCVPixelFormatType_422YpCbCr8_yuvs: return 6
+        case kCVPixelFormatType_422YpCbCr8: return 5
+        case kCVPixelFormatType_24RGB, kCVPixelFormatType_24BGR: return 4
         case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-             kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: return 2
+             kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: return 3
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: return 2
         default: return 1
         }
     }
@@ -93,7 +97,9 @@ final class CaptureProbe: ObservableObject {
             observerTasks.append(Task { [weak self] in
                 for await _ in NotificationCenter.default.notifications(named: notification) {
                     guard let self else { continue }
-                    if !direct { video.refresh() }
+                    if !direct, AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+                        video.refresh()
+                    }
                     if audioEnabled { startAudio() }
                 }
             })
@@ -295,6 +301,10 @@ final class CaptureProbe: ObservableObject {
                 label = String(localized: "HDR · 10-bit HLG")
             } else if tenBit {
                 label = String(localized: "10-bit · HDR unverified")
+            } else if buffer == kCVPixelFormatType_422YpCbCr8_yuvs {
+                label = "YUY2 · 4:2:2"
+            } else if buffer == kCVPixelFormatType_422YpCbCr8 {
+                label = "UYVY · 4:2:2"
             } else if transfer == (kCVImageBufferTransferFunction_ITU_R_709_2 as String),
                       [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange].contains(buffer) {

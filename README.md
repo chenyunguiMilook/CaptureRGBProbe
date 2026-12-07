@@ -33,7 +33,8 @@ open DriverProbe/CaptureDriverProbe.xcodeproj
 - **iPad** 选择 `CaptureDriverProbe` 方案。播放器与驱动在同一 App 中。首次等待画面时，App 会提示打开设置。在 App 的设置页选「驱动程序」，启用 `Hagibis UVC Probe`，必要时再拔插采集卡的 USB 线。默认格式为 XRGB24，默认请求播放采集卡声音，首次需允许麦克风权限。玩家可以切换等比或填满、调节播放音量、查看音频输出和采集诊断。App 位于前台时保持亮屏，退到后台后恢复系统自动锁屏。 [Apple 的 iPad DriverKit 启用流程](https://developer.apple.com/videos/play/wwdc2022/110373/)
 - **Mac** 先安装 `libusb`（可用 `brew install libusb`），再选择 `CaptureRGBProbeMac` 方案，为 App 和 `CaptureUSBHelper` 配置同一 Apple 开发团队。构建可通过 `LIBUSB_PREFIX` 指定静态 `libusb` 的安装位置。若要在较旧的 macOS 使用，请用对应的 `MACOSX_DEPLOYMENT_TARGET` 从源码编译静态库。将签名后的 App 放在「应用程序」，首次打开点「启用采集服务」，按 macOS 提示允许后台运行。之后打开 App 就会以 XRGB24 采集，声音跟随 Mac 当前的媒体输出。播放器打开时会独占采集卡。 [Apple 的后台服务授权流程](https://developer.apple.com/documentation/servicemanagement/updating-your-app-package-installer-to-use-the-new-service-management-api)
 - **Mac HDR10 测试** 在确认 HDMI 源实际输出 PQ 后，打开 Mac 外接显示器的高动态范围设置，并在播放器的「播放选项」中开启「HDR10（需要 PQ 输入）」。播放器切到 P010。若窗口在 SDR 屏幕上，播放器使用系统色调映射显示。SDR 源请关闭该选项。`make test-hdr` 可以在 Apple Silicon Mac 上核对 Metal 的 PQ 亮度转换。 [Apple 的 HDR 显示设置](https://support.apple.com/zh-cn/102205)
-- **系统视频对照版** 用 `make apple-project` 生成独立项目，仅用于比较 iPadOS 内建相机接口的输出。正常使用合并版只需要一个 App。如需切回系统 UVC 路径，先关闭实验驱动并重新插拔采集卡。
+- **iPad TestFlight** 选择 `CaptureRGBProbeTestFlight` 方案，使用 iPadOS 的系统 UVC 接口。默认选 1920×1080、60 fps，优先使用系统提供的 YUY2，或使用系统提供的其他原生像素格式。Hagibis 4K 在既有 iPad 实测中提供了 NV12 1080p60。首次允许相机和麦克风权限即可使用。它与 iPad 开发版使用同一 Bundle ID，安装到同一台 iPad 时会替换该开发版。
+- **系统视频对照版** 用 `make apple-project` 生成独立项目，仅用于本地比较 iPadOS 相机接口的输出。已有 USBDriverKit 驱动的测试设备可先在设置中关闭驱动，再重新插拔采集卡以检查系统路径。
 
 iPad 播放器只读映射驱动的原始帧缓冲区。Mac 播放器和采集服务通过匿名的共享缓冲区交换 RGB24 帧和 PCM 音频。播放器检查帧序号后把完整帧交给 GPU。诊断记录格式、帧数与音频电平。
 

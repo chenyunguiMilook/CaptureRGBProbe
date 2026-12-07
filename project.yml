@@ -15,5 +15,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: AppleProbe/Info.plist
         GENERATE_INFOPLIST_FILE: NO
