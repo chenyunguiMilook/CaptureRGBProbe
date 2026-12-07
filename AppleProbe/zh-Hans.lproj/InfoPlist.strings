@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "读取外接采集卡的视频。";
+"NSMicrophoneUsageDescription" = "播放外接采集卡输入的声音。";

@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "Read video from the external capture card.";
+"NSMicrophoneUsageDescription" = "Play the audio coming from the external capture card.";

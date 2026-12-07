@@ -1,0 +1,48 @@
+#!/bin/bash
+set -u -o pipefail
+
+cd -- "$(dirname -- "$0")/.."
+make || exit 1
+
+obs_is_running() {
+    pgrep -f '^/Applications/OBS.app/Contents/MacOS/OBS$' >/dev/null
+}
+
+if obs_is_running; then
+    obs_dir="$HOME/Library/Application Support/obs-studio"
+    latest="$(ls -t "$obs_dir/logs" | head -n 1)"
+    if [[ -z "$latest" ]] ||
+       grep -Ei 'Recording Start|Streaming Start|Replay Buffer Start|Virtual Camera output started' "$obs_dir/logs/$latest" >/dev/null; then
+        printf '%s\n' 'OBS has an output session or its state is unknown. Stop playback/recording and quit OBS before testing.' >&2
+        exit 1
+    fi
+fi
+
+sudo -v || exit 1
+
+if obs_is_running; then
+    swift - <<'SWIFT' || exit 1
+import AppKit
+for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.obsproject.obs-studio") {
+    guard app.terminate() else { exit(1) }
+}
+SWIFT
+    for attempt in {1..24}; do
+        obs_is_running || break
+        sleep 0.25
+    done
+    if obs_is_running; then
+        printf '%s\n' 'OBS did not quit. Close its open dialog and try again.' >&2
+        exit 1
+    fi
+    trap 'open -a /Applications/OBS.app' EXIT
+fi
+
+{
+    sudo -- .build/capture-rgb-probe --rgb24 --detach-driver
+    rgb_status=$?
+    sudo -- .build/capture-rgb-probe --p010 --detach-driver
+    p010_status=$?
+    printf 'RGB24 exit: %d; P010 exit: %d\n' "$rgb_status" "$p010_status"
+    ((rgb_status == 0 && p010_status == 0))
+} 2>&1 | tee .build/mac-hardware.txt

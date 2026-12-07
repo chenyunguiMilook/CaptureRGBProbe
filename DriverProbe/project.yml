@@ -1,0 +1,87 @@
+name: CaptureDriverProbe
+options:
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "17.0"
+schemes:
+  CaptureDriverProbe:
+    build:
+      targets:
+        CaptureDriverProbe: all
+  CaptureRGBProbeMac:
+    build:
+      targets:
+        CaptureRGBProbeMac: all
+targets:
+  CaptureDriverProbe:
+    type: application
+    platform: iOS
+    sources:
+      - path: Host
+        excludes: [DriverProbeApp.swift, DriverBridge.c, DriverBridge.h, Info.plist, Host.entitlements, zh-Hans.lproj]
+      - path: ../AppleProbe
+        excludes: [Info.plist]
+      - path: ../Shared
+        excludes: [FrameStream.h, DriverFrames.h]
+
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: ../Shared/DriverFrames.h
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) CAPTURE_DRIVERKIT'
+        PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe.DriverLab
+        INFOPLIST_FILE: Host/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Host/Host.entitlements
+    dependencies:
+      - sdk: IOKit.framework
+      - target: HagibisUVCProbe
+        embed: true
+        codeSign: false
+  HagibisUVCProbe:
+    type: driver-extension
+    platform: macOS
+    sources:
+      - path: Driver
+        excludes: [Info.plist, Hagibis.entitlements]
+    settings:
+      base:
+        SDKROOT: driverkit
+        ARCHS: arm64
+        DRIVERKIT_DEPLOYMENT_TARGET: "23.0"
+        PRODUCT_NAME: $(PRODUCT_BUNDLE_IDENTIFIER)
+        PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe.DriverLab.HagibisUVC
+        INFOPLIST_FILE: Driver/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Driver/Hagibis.entitlements
+        SKIP_INSTALL: YES
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+    dependencies:
+      - sdk: DriverKit.framework
+      - sdk: USBDriverKit.framework
+  CaptureRGBProbeMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: ../MacPlayer
+        excludes: [Info.plist, Mac.entitlements]
+      - path: ../Shared
+        excludes: [FrameStream.h, DriverFrames.h]
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: ../Shared/DriverFrames.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe.DriverLab
+        PRODUCT_NAME: CaptureRGBProbe
+        INFOPLIST_FILE: ../MacPlayer/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ../MacPlayer/Mac.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        ARCHS: arm64
+    dependencies:
+      - sdk: IOKit.framework
+      - sdk: SystemExtensions.framework
+      - target: HagibisUVCProbe
+        embed: true
+        codeSign: false

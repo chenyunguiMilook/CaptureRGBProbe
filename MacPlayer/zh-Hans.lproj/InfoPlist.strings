@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "播放外接采集卡输入的声音。";
+"NSSystemExtensionUsageDescription" = "启用 Hagibis 4K 采集卡的原生 RGB24 视频。";
