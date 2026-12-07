@@ -434,8 +434,8 @@ static int measure(libusb_context *context, libusb_device_handle *device,
             if (!reportedRate && span >= 4) {
                 reportedRate = true;
                 os_log_with_type(os_log_create("CaptureRGBProbe", "usb"), OS_LOG_TYPE_DEFAULT,
-                                 "Native RGB24 measured %{public}.2f fps (%{public}u frames, %{public}u rejected); USB PCM %{public}llu stereo frames",
-                                 (state.complete - 1) / span, state.complete, state.rejected,
+                                 "Native %{public}s measured %{public}.2f fps (%{public}u frames, %{public}u rejected); USB PCM %{public}llu stereo frames",
+                                 mode->name, (state.complete - 1) / span, state.complete, state.rejected,
                                  audio ? (unsigned long long)audio->frames : 0ULL);
             }
 #endif
@@ -571,7 +571,7 @@ void CapturePrepareUSB(MacCaptureMemory *memory)
     __atomic_store_n(&memory->state, CaptureServiceStarting, __ATOMIC_RELEASE);
 }
 
-void CaptureRunUSB(CaptureUSBControl *control, MacCaptureMemory *memory, bool include_audio)
+void CaptureRunUSB(CaptureUSBControl *control, MacCaptureMemory *memory, bool include_audio, bool use_p010)
 {
     libusb_context *context;
     int result = libusb_init_context(&context, NULL, 0);
@@ -582,7 +582,7 @@ void CaptureRunUSB(CaptureUSBControl *control, MacCaptureMemory *memory, bool in
             Mode p010 = {.name = "P010", .guid = p010_guid};
             result = inspect_device(device, &rgb, &p010);
             if (result == 0)
-                result = capture(context, device, &rgb, true, include_audio, control, memory);
+                result = capture(context, device, use_p010 ? &p010 : &rgb, true, include_audio, control, memory);
             libusb_unref_device(device);
         } else {
             result = LIBUSB_ERROR_NO_DEVICE;

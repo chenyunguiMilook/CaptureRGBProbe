@@ -9,6 +9,6 @@ CaptureUSBControl *CaptureNewUSBControl(void);
 void CaptureStopUSB(CaptureUSBControl *control);
 void CaptureFreeUSBControl(CaptureUSBControl *control);
 void CapturePrepareUSB(MacCaptureMemory *memory);
-void CaptureRunUSB(CaptureUSBControl *control, MacCaptureMemory *memory, bool include_audio);
+void CaptureRunUSB(CaptureUSBControl *control, MacCaptureMemory *memory, bool include_audio, bool p010);
 
 #endif

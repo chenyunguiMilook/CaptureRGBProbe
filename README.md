@@ -19,7 +19,7 @@ iPad 合并版也已完成播放实测。横屏下 Metal 成功显示原生 RGB2
 
 Mac 合并版也已在 Mac Studio 上验证。播放器正确显示 XRGB24 1080p60 档位的画面，同时读取 48 kHz、16 位 USB 双声道音频。重开 App 后画面和声音自动恢复。测试时 macOS 的媒体输出为 AirPlay，播放器混音器测得 −14.6 dBFS。
 
-P010 实采证明 Mac 可收到 10 位数据。采集卡的静态 UVC 色彩描述给出 BT.709，现有测试没有确认 PQ 或 HLG。默认的 XRGB24 播放路径按 SDR 显示。用已知 HDR 源验证输入、传递函数和显示，才是 HDR 的验收条件。 [USB 视频类色彩描述规范](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/7/f/f/7ff6c10d83d18060ad3fd0c816537e09314a0035.pdf#page=83)
+Mac 合并版的 P010 路径实测 60.03 fps，同时收到 48 kHz 双声道音频。Metal 使用 BT.2020 和 PQ 解码，测试图上的 100、200、1000 尼特通过了渲染校验，LG HDR 5K 也已确认能显示高于 SDR 白位的数值。采集卡报告的静态 UVC 色彩描述仍是 BT.709，因此播放器需要用户先确认 HDMI 源实际输出 PQ。PS5 在本次 4K60 测试中显示输出为 RGB，未显示 HDR 标记，按 PQ 预览时出现过曝。默认使用 XRGB24 SDR。 [USB 视频类色彩描述规范](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/7/f/f/7ff6c10d83d18060ad3fd0c816537e09314a0035.pdf#page=83)
 
 ## 构建和运行
 
@@ -32,6 +32,7 @@ open DriverProbe/CaptureDriverProbe.xcodeproj
 
 - **iPad** 选择 `CaptureDriverProbe` 方案。播放器与驱动在同一 App 中。在 iPad 系统设置的 App 页面启用 `Hagibis UVC Probe`，再拔插采集卡的 USB 线。默认格式为 XRGB24，默认请求播放采集卡声音，首次需允许麦克风权限。玩家可以切换等比或填满、调节播放音量、查看音频输出和采集诊断。App 位于前台时保持亮屏，退到后台后恢复系统自动锁屏。 [Apple 的 iPad DriverKit 启用流程](https://developer.apple.com/videos/play/wwdc2022/110373/)
 - **Mac** 先安装 `libusb`（可用 `brew install libusb`），再选择 `CaptureRGBProbeMac` 方案，为 App 和 `CaptureUSBHelper` 配置同一 Apple 开发团队。构建可通过 `LIBUSB_PREFIX` 指定静态 `libusb` 的安装位置。若要在较旧的 macOS 使用，请用对应的 `MACOSX_DEPLOYMENT_TARGET` 从源码编译静态库。将签名后的 App 放在「应用程序」，首次打开点「启用采集服务」，按 macOS 提示允许后台运行。之后打开 App 就会以 XRGB24 采集，声音跟随 Mac 当前的媒体输出。播放器打开时会独占采集卡。 [Apple 的后台服务授权流程](https://developer.apple.com/documentation/servicemanagement/updating-your-app-package-installer-to-use-the-new-service-management-api)
+- **Mac HDR10 测试** 在确认 HDMI 源实际输出 PQ 后，打开 Mac 外接显示器的高动态范围设置，并在播放器的「播放选项」中开启「HDR10（需要 PQ 输入）」。播放器切到 P010。若窗口在 SDR 屏幕上，播放器使用系统色调映射显示。SDR 源请关闭该选项。`make test-hdr` 可以在 Apple Silicon Mac 上核对 Metal 的 PQ 亮度转换。 [Apple 的 HDR 显示设置](https://support.apple.com/zh-cn/102205)
 - **系统视频对照版** 用 `make apple-project` 生成独立项目，仅用于比较 iPadOS 内建相机接口的输出。正常使用合并版只需要一个 App。如需切回系统 UVC 路径，先关闭实验驱动并重新插拔采集卡。
 
 iPad 播放器只读映射驱动的原始帧缓冲区。Mac 播放器和采集服务通过匿名的共享缓冲区交换 RGB24 帧和 PCM 音频。播放器检查帧序号后把完整帧交给 GPU。诊断记录格式、帧数与音频电平。

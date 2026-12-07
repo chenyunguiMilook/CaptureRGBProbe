@@ -27,3 +27,7 @@ driver-project:
 test: .build/frame-stream-test .build/mac-capture-memory-test
 	.build/frame-stream-test
 	.build/mac-capture-memory-test
+
+.PHONY: test-hdr
+test-hdr:
+	swift Tests/mac_hdr_metal_test.swift

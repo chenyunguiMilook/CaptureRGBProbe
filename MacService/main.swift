@@ -31,6 +31,14 @@ private final class CaptureRequest: NSObject, CaptureRGBUSBServiceAPI {
     }
 
     func startCapture(_ file: FileHandle, includeAudio: Bool, reply: @escaping (Int32) -> Void) {
+        start(file, includeAudio: includeAudio, p010: false, reply: reply)
+    }
+
+    func startP010Capture(_ file: FileHandle, reply: @escaping (Int32) -> Void) {
+        start(file, includeAudio: true, p010: true, reply: reply)
+    }
+
+    private func start(_ file: FileHandle, includeAudio: Bool, p010: Bool, reply: @escaping (Int32) -> Void) {
         let descriptor = file.fileDescriptor
         guard let mapping = CaptureMapCaptureFile(descriptor, owner) else {
             reply(EINVAL)
@@ -57,7 +65,7 @@ private final class CaptureRequest: NSObject, CaptureRGBUSBServiceAPI {
         CapturePrepareUSB(mapping)
         reply(0)
         USBWorker.shared.queue.async { [self] in
-            CaptureRunUSB(session, mapping, includeAudio)
+            CaptureRunUSB(session, mapping, includeAudio, p010)
             lock.withLock {
                 control = nil
                 CaptureFreeUSBControl(session)

@@ -13,6 +13,10 @@
 "Audio output: %@" = "音频输出：%@";
 "System output" = "系统输出";
 "Waiting for XRGB24" = "等待 XRGB24 画面";
+"Waiting for P010" = "等待 10 位 P010 画面";
+"HDR10 (requires PQ input)" = "HDR10（需要 PQ 输入）";
+"Hagibis 4K · P010 · 1080p60 · HDR10 (PQ)" = "Hagibis 4K · P010 · 1080p60 · HDR10（PQ）";
+"Hagibis 4K · P010 · 1080p60 · HDR10 (SDR display)" = "Hagibis 4K · P010 · 1080p60 · HDR10（转为 SDR 显示）";
 "Enable capture service" = "启用采集服务";
 "Allow CaptureRGBProbe to run in the background in System Settings." = "请在系统设置中允许 CaptureRGBProbe 在后台运行。";
 "Enable the capture service for direct USB access." = "请启用 USB 直采服务。";

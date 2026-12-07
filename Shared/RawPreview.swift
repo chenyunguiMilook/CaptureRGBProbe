@@ -1,11 +1,17 @@
 import MetalKit
 import SwiftUI
+#if os(macOS)
+import OSLog
+#endif
 
 enum RawPreviewEvent: Equatable {
     case waiting(Int32)
     case frame
     case presented(Int)
     case failure
+#if os(macOS)
+    case edr(Double)
+#endif
 }
 
 #if os(iOS)
@@ -21,10 +27,11 @@ struct RawPreview: UIViewRepresentable {
 #elseif os(macOS)
 struct RawPreview: NSViewRepresentable {
     var fill: Bool
+    var hdr: Bool
     var source: RawFrameSource?
     var event: (RawPreviewEvent) -> Void
 
-    func makeCoordinator() -> RawPreviewRenderer { RawPreviewRenderer(event: event, source: source) }
+    func makeCoordinator() -> RawPreviewRenderer { RawPreviewRenderer(event: event, source: source, hdr: hdr) }
     func makeNSView(context: Context) -> MTKView { context.coordinator.makeView() }
     func updateNSView(_ view: MTKView, context: Context) { context.coordinator.fill = fill }
     static func dismantleNSView(_ view: MTKView, coordinator: RawPreviewRenderer) { view.delegate = nil }
@@ -36,6 +43,7 @@ typealias RawFrameSource = (UInt64, UnsafeMutableRawPointer, Int) -> UInt64
 final class RawPreviewRenderer: NSObject, MTKViewDelegate {
     private let event: (RawPreviewEvent) -> Void
     private let source: RawFrameSource?
+    private let hdr: Bool
     private let inFlight = DispatchSemaphore(value: 3)
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
@@ -47,11 +55,15 @@ final class RawPreviewRenderer: NSObject, MTKViewDelegate {
     private var lastConnectionAttempt = 0.0
     private var lastWaitingError: Int32?
     private var framesSinceConnection = 0
+#if os(macOS)
+    private var lastEDR: Double?
+#endif
     var fill = false
 
-    init(event: @escaping (RawPreviewEvent) -> Void, source: RawFrameSource? = nil) {
+    init(event: @escaping (RawPreviewEvent) -> Void, source: RawFrameSource? = nil, hdr: Bool = false) {
         self.event = event
         self.source = source
+        self.hdr = hdr
     }
 
     deinit {
@@ -62,18 +74,28 @@ final class RawPreviewRenderer: NSObject, MTKViewDelegate {
         let metal = MTLCreateSystemDefaultDevice()
         let view = MTKView(frame: .zero, device: metal)
         view.clearColor = MTLClearColorMake(0, 0, 0, 1)
-        view.colorPixelFormat = .bgra8Unorm
+        view.colorPixelFormat = hdr ? .rgba16Float : .bgra8Unorm
         view.preferredFramesPerSecond = 60
         guard let metal, let library = metal.makeDefaultLibrary() else {
             notify(.failure)
             return view
         }
         if let layer = view.layer as? CAMetalLayer {
+#if os(macOS)
+            if hdr {
+                layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
+                layer.wantsExtendedDynamicRangeContent = true
+                layer.edrMetadata = .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 100)
+            } else {
+                layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+            }
+#else
             layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+#endif
         }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: "captureVertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "captureFragment")
+        descriptor.fragmentFunction = library.makeFunction(name: hdr ? "capturePQFragment" : "captureFragment")
         descriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
         pipeline = try? metal.makeRenderPipelineState(descriptor: descriptor)
         queue = metal.makeCommandQueue()
@@ -90,6 +112,15 @@ final class RawPreviewRenderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let time = CACurrentMediaTime()
+#if os(macOS)
+        if hdr, let screen = view.window?.screen {
+            let headroom = screen.maximumExtendedDynamicRangeColorComponentValue
+            if lastEDR == nil || abs(headroom - (lastEDR ?? 1)) >= 0.05 {
+                lastEDR = headroom
+                notify(.edr(headroom))
+            }
+        }
+#endif
         if source == nil, reader != nil && time - lastFrame > 1.5 {
             CaptureFrameReaderClose(reader)
             reader = nil
@@ -135,6 +166,9 @@ final class RawPreviewRenderer: NSObject, MTKViewDelegate {
         command.present(drawable)
         framesSinceConnection += 1
         let frames = framesSinceConnection
+#if os(macOS)
+        if hdr && frames == 120 { Self.logP010Levels(frame.contents()) }
+#endif
         let semaphore = inFlight
         command.addCompletedHandler { [weak self] command in
             semaphore.signal()
@@ -151,6 +185,27 @@ final class RawPreviewRenderer: NSObject, MTKViewDelegate {
     private func notify(_ message: RawPreviewEvent) {
         DispatchQueue.main.async { [event] in event(message) }
     }
+
+#if os(macOS)
+    private static func logP010Levels(_ contents: UnsafeRawPointer) {
+        let count = Int(CaptureWidth) * Int(CaptureHeight)
+        let luma = contents.bindMemory(to: UInt16.self, capacity: count)
+        var histogram = [Int](repeating: 0, count: 1024)
+        for index in stride(from: 0, to: count, by: 73) {
+            histogram[Int(luma[index] >> 6)] += 1
+        }
+        let samples = histogram.reduce(0, +)
+        let black = histogram.firstIndex { $0 > 0 } ?? 0
+        let peak = histogram.lastIndex { $0 > 0 } ?? 0
+        var accumulated = 0
+        let percentile = histogram.firstIndex { amount in
+            accumulated += amount
+            return accumulated >= (samples * 99 + 99) / 100
+        } ?? peak
+        Logger(subsystem: "CaptureRGBProbe", category: "video")
+            .notice("P010 luma codes: minimum \(black, privacy: .public), 99th percentile \(percentile, privacy: .public), peak \(peak, privacy: .public)")
+    }
+#endif
 
     private static func scale(drawable: CGSize, fill: Bool) -> SIMD2<Float> {
         guard drawable.height > 0, drawable.width > 0 else { return SIMD2(1, 1) }

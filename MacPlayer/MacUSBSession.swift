@@ -33,12 +33,16 @@ final class MacUSBSession: ObservableObject {
     @Published private(set) var status = String(localized: "Waiting for XRGB24")
     @Published private(set) var needsSetup = false
     @Published private(set) var streaming = false
+    @Published private(set) var hdr = false
 
     private let service = SMAppService.daemon(plistName: captureServiceName + ".plist")
     private var connection: NSXPCConnection?
     private var requestAccepted = false
     private var retryAfter: Date = .distantPast
     private let log = Logger(subsystem: "CaptureRGBProbe", category: "usb")
+    private var waitingStatus: String {
+        hdr ? String(localized: "Waiting for P010") : String(localized: "Waiting for XRGB24")
+    }
 
     func setup() {
         if service.status == .requiresApproval {
@@ -51,13 +55,20 @@ final class MacUSBSession: ObservableObject {
             status = String(localized: "Could not enable the capture service")
             log.error("Registering capture service: \(error.localizedDescription, privacy: .public)")
         }
-        refresh()
+        refresh(hdr: hdr)
         if service.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
         }
     }
 
-    func refresh() {
+    func refresh(hdr requestedHDR: Bool) {
+        if hdr != requestedHDR {
+            let switching = connection != nil
+            stop()
+            hdr = requestedHDR
+            status = waitingStatus
+            retryAfter = switching ? Date().addingTimeInterval(0.4) : .distantPast
+        }
         needsSetup = service.status != .enabled
         if needsSetup {
             status = service.status == .requiresApproval
@@ -91,7 +102,7 @@ final class MacUSBSession: ObservableObject {
             stop()
             retryAfter = Date().addingTimeInterval(3)
         default:
-            status = String(localized: "Waiting for XRGB24")
+            status = waitingStatus
             streaming = false
         }
     }
@@ -130,7 +141,7 @@ final class MacUSBSession: ObservableObject {
             stop()
             return
         }
-        service.startCapture(region.file, includeAudio: true) { [weak self, weak newConnection] error in
+        let reply: (Int32) -> Void = { [weak self, weak newConnection] error in
             Task { @MainActor in
                 guard let self, self.connection === newConnection else { return }
                 if error == 0 {
@@ -141,6 +152,11 @@ final class MacUSBSession: ObservableObject {
                 self.retryAfter = Date().addingTimeInterval(2)
                 self.stop()
             }
+        }
+        if hdr {
+            service.startP010Capture(region.file, reply: reply)
+        } else {
+            service.startCapture(region.file, includeAudio: true, reply: reply)
         }
     }
 }

@@ -18,15 +18,27 @@ private struct MacPlayerView: View {
     @StateObject private var capture = MacUSBSession()
     @State private var receiving = false
     @State private var controls = true
+    @State private var edr = 1.0
     @AppStorage("audioEnabled") private var audioEnabled = true
     @AppStorage("fillPreview") private var fillPreview = false
+    @AppStorage("hdrEnabled") private var hdrEnabled = false
+
+    private var videoStatus: String {
+        guard receiving else { return capture.status }
+        if capture.hdr {
+            return edr > 1.01
+                ? String(localized: "Hagibis 4K · P010 · 1080p60 · HDR10 (PQ)")
+                : String(localized: "Hagibis 4K · P010 · 1080p60 · HDR10 (SDR display)")
+        }
+        return "Hagibis 4K · XRGB24 · 1080p60 · SDR"
+    }
 
     var body: some View {
         ZStack {
             Color.black
-            if let region = capture.region {
-                RawPreview(fill: fillPreview, source: region.copyFrame, event: videoEvent)
-                    .id(capture.streaming)
+            if capture.streaming, let region = capture.region {
+                RawPreview(fill: fillPreview, hdr: capture.hdr, source: region.copyFrame, event: videoEvent)
+                    .id(capture.hdr)
             }
             Rectangle()
                 .fill(.clear)
@@ -38,7 +50,7 @@ private struct MacPlayerView: View {
             if controls || !receiving {
                 VStack {
                     HStack {
-                        Text(receiving ? "Hagibis 4K  ·  XRGB24  ·  1080p60  ·  SDR" : capture.status)
+                        Text(videoStatus)
                         Spacer()
                         if capture.needsSetup {
                             Button("Enable capture service") { capture.setup() }
@@ -62,6 +74,7 @@ private struct MacPlayerView: View {
                         Text(audio.status)
                         Spacer()
                         Menu {
+                            Toggle("HDR10 (requires PQ input)", isOn: $hdrEnabled)
                             Picker("Picture size", selection: $fillPreview) {
                                 Text("Fit").tag(false)
                                 Text("Fill").tag(true)
@@ -77,12 +90,15 @@ private struct MacPlayerView: View {
             }
         }
         .onChange(of: capture.streaming) { _, streaming in
-            if !streaming { receiving = false }
+            if !streaming {
+                receiving = false
+                edr = 1
+            }
         }
         .preferredColorScheme(.dark)
-        .task {
+        .task(id: hdrEnabled) {
             while !Task.isCancelled {
-                capture.refresh()
+                capture.refresh(hdr: hdrEnabled)
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -107,14 +123,17 @@ private struct MacPlayerView: View {
         switch event {
         case .frame:
             receiving = true
-            log.notice("Metal rendered native 1920×1080 RGB24 from USB")
+            log.notice("Metal rendered native 1920×1080 \(capture.hdr ? "P010 PQ" : "RGB24", privacy: .public) from USB")
         case .presented(let frames):
-            log.notice("Metal completed \(frames, privacy: .public) raw RGB24 frames")
+            log.notice("Metal completed \(frames, privacy: .public) raw frames")
         case .failure:
             receiving = false
-            log.error("Could not render USB RGB24")
+            log.error("Could not render USB video")
         case .waiting:
             receiving = false
+        case .edr(let headroom):
+            edr = headroom
+            log.notice("HDR display headroom \(headroom, format: .fixed(precision: 2), privacy: .public)")
         }
     }
 }
