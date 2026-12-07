@@ -1,10 +1,16 @@
 #include <libusb.h>
+#include "usb_audio.h"
+#include "mac_usb_service.h"
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef CAPTURE_USB_SERVICE
+#include <os/log.h>
+#endif
 
 enum {
     target_vendor = 0x048d, target_product = 0x9335,
@@ -35,6 +41,10 @@ typedef struct {
     bool has_color_descriptor;
 } Mode;
 
+struct CaptureUSBControl {
+    atomic_bool stopping;
+};
+
 typedef struct {
     unsigned active_transfers;
     bool stopping;
@@ -49,6 +59,9 @@ typedef struct {
     bool varied;
     bool p010;
     double first_time, last_time;
+    MacCaptureMemory *memory;
+    uint64_t sequence;
+    unsigned slot;
 } Measurement;
 
 static uint16_t read16(const uint8_t *data)
@@ -204,6 +217,7 @@ static int inspect_device(libusb_device *device, Mode *rgb, Mode *p010)
     return 0;
 }
 
+#ifndef CAPTURE_USB_SERVICE
 static void print_mode(const Mode *mode)
 {
     if (!mode->frame) {
@@ -218,11 +232,13 @@ static void print_mode(const Mode *mode)
     }
 }
 
+#endif
+
 static int negotiate(libusb_device_handle *device, const Mode *mode, uint32_t *payload_bytes)
 {
     uint8_t control[48] = {0};
-    const uint8_t read_type = LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE;
-    const uint8_t write_type = LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE;
+    const uint8_t read_type = (unsigned)LIBUSB_ENDPOINT_IN | (unsigned)LIBUSB_REQUEST_TYPE_CLASS | (unsigned)LIBUSB_RECIPIENT_INTERFACE;
+    const uint8_t write_type = (unsigned)LIBUSB_ENDPOINT_OUT | (unsigned)LIBUSB_REQUEST_TYPE_CLASS | (unsigned)LIBUSB_RECIPIENT_INTERFACE;
     const int read_length = libusb_control_transfer(device, read_type, request_get_len,
                                                     selector_probe, mode->interface, control, 2, 1000);
     uint16_t length = read_length == 2 ? read16(control) : 34;
@@ -284,10 +300,17 @@ static void finish_frame(Measurement *state)
         state->varied |= state->checksum != state->first_checksum;
         ++state->complete;
         state->total_bytes += state->frame_bytes;
+        if (state->memory) {
+            CaptureSharedFrames *video = &state->memory->video;
+            __atomic_store_n(&video->sequences[state->slot], state->sequence + 1, __ATOMIC_RELEASE);
+            __atomic_store_n(&video->newestSlot, state->slot + 1, __ATOMIC_RELEASE);
+            state->slot = (state->slot + 1) % CaptureFrameSlots;
+        }
     }
     state->frame_bytes = 0;
     state->invalid_frame = false;
     state->checksum = 0;
+    state->sequence += 2;
 }
 
 static void payload(Measurement *state, const uint8_t *data, size_t size)
@@ -313,8 +336,14 @@ static void payload(Measurement *state, const uint8_t *data, size_t size)
     const size_t bytes = size - data[0];
     if (bytes > target_frame_bytes - state->frame_bytes) {
         state->invalid_frame = true;
-    } else {
+    } else if (bytes && !state->invalid_frame) {
         const uint8_t *video = data + data[0];
+        if (state->memory) {
+            CaptureSharedFrames *frames = &state->memory->video;
+            if (!state->frame_bytes)
+                __atomic_store_n(&frames->sequences[state->slot], state->sequence, __ATOMIC_SEQ_CST);
+            memcpy(frames->frames[state->slot] + state->frame_bytes, video, bytes);
+        }
         for (size_t offset = 0; offset + 1 < bytes; offset += 1024) {
             state->checksum = state->checksum * 33 + video[offset] + (video[offset + 1] << 8);
             if (state->p010 && !((state->frame_bytes + offset) & 1) && (video[offset] & 0x3f))
@@ -346,10 +375,24 @@ static void LIBUSB_CALL receive(struct libusb_transfer *transfer)
         state->usb_error = result;
 }
 
-static int measure(libusb_context *context, libusb_device_handle *device,
-                   const Mode *mode, uint32_t payload_bytes)
+static void write_stereo(void *context, const uint8_t *data, unsigned frames)
 {
-    Measurement state = {.frame_id = -1, .p010 = mode->guid == p010_guid};
+    CaptureWriteStereo(context, data, frames);
+}
+
+static int measure(libusb_context *context, libusb_device_handle *device,
+                   const Mode *mode, uint32_t payload_bytes, CaptureUSBAudio *audio,
+                   CaptureUSBControl *control, MacCaptureMemory *memory)
+{
+    Measurement state = {.frame_id = -1, .p010 = mode->guid == p010_guid, .memory = memory};
+    if (memory) {
+        state.sequence = 1;
+        for (unsigned i = 0; i < CaptureFrameSlots; ++i) {
+            uint64_t old = __atomic_load_n(&memory->video.sequences[i], __ATOMIC_ACQUIRE);
+            if (old >= state.sequence)
+                state.sequence = (old | 1) + 2;
+        }
+    }
     struct libusb_transfer *transfers[transfer_count] = {0};
     for (unsigned i = 0; i < transfer_count; ++i) {
         struct libusb_transfer *transfer = libusb_alloc_transfer(0);
@@ -373,19 +416,39 @@ static int measure(libusb_context *context, libusb_device_handle *device,
         ++state.active_transfers;
     }
 
-    const double deadline = now() + seconds;
-    while (!state.usb_error && now() < deadline) {
+    const double deadline = now() + (double)seconds;
+#ifdef CAPTURE_USB_SERVICE
+    bool reportedRate = false;
+#endif
+    while (!state.usb_error && (!audio || !audio->error) &&
+           (control ? !atomic_load_explicit(&control->stopping, memory_order_relaxed) : now() < deadline)) {
         struct timeval timeout = {.tv_sec = 0, .tv_usec = 250000};
         const int result = libusb_handle_events_timeout(context, &timeout);
         if (result < 0 && result != LIBUSB_ERROR_INTERRUPTED)
             state.usb_error = result;
+        if (memory && state.complete && (!audio || audio->frames)) {
+            __atomic_store_n(&memory->audioPeak, audio ? audio->peak : 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&memory->state, CaptureServiceStreaming, __ATOMIC_RELEASE);
+#ifdef CAPTURE_USB_SERVICE
+            const double span = state.last_time - state.first_time;
+            if (!reportedRate && span >= 4) {
+                reportedRate = true;
+                os_log_with_type(os_log_create("CaptureRGBProbe", "usb"), OS_LOG_TYPE_DEFAULT,
+                                 "Native RGB24 measured %{public}.2f fps (%{public}u frames, %{public}u rejected); USB PCM %{public}llu stereo frames",
+                                 (state.complete - 1) / span, state.complete, state.rejected,
+                                 audio ? (unsigned long long)audio->frames : 0ULL);
+            }
+#endif
+        }
     }
     state.stopping = true;
     for (unsigned i = 0; i < transfer_count; ++i) {
         if (transfers[i])
             libusb_cancel_transfer(transfers[i]);
     }
-    while (state.active_transfers) {
+    if (audio)
+        capture_audio_cancel(audio);
+    while (state.active_transfers || (audio && audio->pending)) {
         struct timeval timeout = {.tv_sec = 0, .tv_usec = 250000};
         libusb_handle_events_timeout(context, &timeout);
     }
@@ -394,6 +457,16 @@ static int measure(libusb_context *context, libusb_device_handle *device,
             libusb_free_transfer(transfers[i]);
     }
 
+    if (control)
+        return state.usb_error ? state.usb_error : (audio ? audio->error : 0);
+    if (audio) {
+        printf("USB PCM16: %llu stereo frames at 48000 Hz, rejected packets %llu, peak %u / 32768\n",
+               (unsigned long long)audio->frames, (unsigned long long)audio->rejected, audio->peak);
+        if (audio->error)
+            return audio->error;
+        if (audio->frames < CaptureAudioRate * (seconds - 2))
+            return LIBUSB_ERROR_IO;
+    }
     const double span = state.last_time - state.first_time;
     const double fps = span > 0 ? (state.complete - 1) / span : 0;
     printf("Complete frames: %u, rejected: %u, malformed payloads: %u, total payloads: %u\n",
@@ -412,7 +485,8 @@ static int measure(libusb_context *context, libusb_device_handle *device,
     return 0;
 }
 
-static int capture(libusb_context *context, libusb_device *device, const Mode *mode, bool detach)
+static int capture(libusb_context *context, libusb_device *device, const Mode *mode, bool detach, bool with_audio,
+                   CaptureUSBControl *control, MacCaptureMemory *memory)
 {
     if (!mode->frame)
         return LIBUSB_ERROR_NOT_SUPPORTED;
@@ -437,10 +511,29 @@ static int capture(libusb_context *context, libusb_device *device, const Mode *m
         return result;
     }
 
-    uint32_t payload_bytes;
-    result = negotiate(handle, mode, &payload_bytes);
+    CaptureUSBAudio audio = {0};
+    if (with_audio) {
+        if (memory) {
+            audio.consumer = write_stereo;
+            audio.consumer_context = memory;
+        }
+        result = capture_audio_start(&audio, handle);
+        if (result < 0)
+            fprintf(stderr, "Opening USB audio interface: %s\n", libusb_error_name(result));
+    }
+    uint32_t payload_bytes = 0;
     if (result == 0)
-        result = measure(context, handle, mode, payload_bytes);
+        result = negotiate(handle, mode, &payload_bytes);
+    if (result == 0)
+        result = measure(context, handle, mode, payload_bytes, with_audio ? &audio : NULL, control, memory);
+    if (with_audio) {
+        capture_audio_cancel(&audio);
+        while (audio.pending) {
+            struct timeval timeout = {.tv_sec = 0, .tv_usec = 250000};
+            libusb_handle_events_timeout(context, &timeout);
+        }
+        capture_audio_close(&audio, handle);
+    }
 
     const int release_result = libusb_release_interface(handle, mode->interface);
     if (release_result < 0)
@@ -449,14 +542,69 @@ static int capture(libusb_context *context, libusb_device *device, const Mode *m
     return result == 0 ? release_result : result;
 }
 
+CaptureUSBControl *CaptureNewUSBControl(void)
+{
+    CaptureUSBControl *control = malloc(sizeof(*control));
+    if (control)
+        atomic_init(&control->stopping, false);
+    return control;
+}
+
+void CaptureStopUSB(CaptureUSBControl *control)
+{
+    atomic_store_explicit(&control->stopping, true, memory_order_relaxed);
+}
+
+void CaptureFreeUSBControl(CaptureUSBControl *control)
+{
+    free(control);
+}
+
+void CapturePrepareUSB(MacCaptureMemory *memory)
+{
+    __atomic_store_n(&memory->video.newestSlot, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&memory->video.protocol, CaptureFrameProtocol, __ATOMIC_RELEASE);
+    __atomic_store_n(&memory->writtenAudioFrames, 0, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&memory->sampleEpoch, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&memory->error, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&memory->audioPeak, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&memory->state, CaptureServiceStarting, __ATOMIC_RELEASE);
+}
+
+void CaptureRunUSB(CaptureUSBControl *control, MacCaptureMemory *memory, bool include_audio)
+{
+    libusb_context *context;
+    int result = libusb_init_context(&context, NULL, 0);
+    if (result == 0) {
+        libusb_device *device = find_device(context);
+        if (device) {
+            Mode rgb = {.name = "RGB24", .guid = rgb24_guid};
+            Mode p010 = {.name = "P010", .guid = p010_guid};
+            result = inspect_device(device, &rgb, &p010);
+            if (result == 0)
+                result = capture(context, device, &rgb, true, include_audio, control, memory);
+            libusb_unref_device(device);
+        } else {
+            result = LIBUSB_ERROR_NO_DEVICE;
+        }
+        libusb_exit(context);
+    }
+    __atomic_store_n(&memory->error, result, __ATOMIC_RELAXED);
+    __atomic_store_n(&memory->state,
+                     atomic_load_explicit(&control->stopping, memory_order_relaxed) ? CaptureServiceIdle : CaptureServiceError,
+                     __ATOMIC_RELEASE);
+}
+
+#ifndef CAPTURE_USB_SERVICE
 int main(int argc, char **argv)
 {
     const bool list = argc == 2 && strcmp(argv[1], "--list") == 0;
-    const bool rgb_requested = argc >= 2 && strcmp(argv[1], "--rgb24") == 0;
+    const bool with_audio = argc >= 2 && strcmp(argv[1], "--rgb24-audio") == 0;
+    const bool rgb_requested = with_audio || (argc >= 2 && strcmp(argv[1], "--rgb24") == 0);
     const bool p010_requested = argc >= 2 && strcmp(argv[1], "--p010") == 0;
     const bool detach = argc == 3 && strcmp(argv[2], "--detach-driver") == 0;
     if (!list && (!(rgb_requested || p010_requested) || (argc != 2 && !detach))) {
-        fprintf(stderr, "Usage: %s --list | --rgb24 [--detach-driver] | --p010 [--detach-driver]\n", argv[0]);
+        fprintf(stderr, "Usage: %s --list | --rgb24 [--detach-driver] | --rgb24-audio [--detach-driver] | --p010 [--detach-driver]\n", argv[0]);
         return 2;
     }
 
@@ -479,7 +627,7 @@ int main(int argc, char **argv)
         print_mode(&rgb);
         print_mode(&p010);
         if (!list)
-            result = capture(context, device, rgb_requested ? &rgb : &p010, detach);
+            result = capture(context, device, rgb_requested ? &rgb : &p010, detach, with_audio, NULL, NULL);
     }
 
     libusb_unref_device(device);
@@ -492,3 +640,5 @@ int main(int argc, char **argv)
         printf("Verified 1080p60 %s frames over USB.\n", rgb_requested ? "RGB24" : "P010");
     return 0;
 }
+
+#endif

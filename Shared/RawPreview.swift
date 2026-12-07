@@ -21,17 +21,21 @@ struct RawPreview: UIViewRepresentable {
 #elseif os(macOS)
 struct RawPreview: NSViewRepresentable {
     var fill: Bool
+    var source: RawFrameSource?
     var event: (RawPreviewEvent) -> Void
 
-    func makeCoordinator() -> RawPreviewRenderer { RawPreviewRenderer(event: event) }
+    func makeCoordinator() -> RawPreviewRenderer { RawPreviewRenderer(event: event, source: source) }
     func makeNSView(context: Context) -> MTKView { context.coordinator.makeView() }
     func updateNSView(_ view: MTKView, context: Context) { context.coordinator.fill = fill }
     static func dismantleNSView(_ view: MTKView, coordinator: RawPreviewRenderer) { view.delegate = nil }
 }
 #endif
 
+typealias RawFrameSource = (UInt64, UnsafeMutableRawPointer, Int) -> UInt64
+
 final class RawPreviewRenderer: NSObject, MTKViewDelegate {
     private let event: (RawPreviewEvent) -> Void
+    private let source: RawFrameSource?
     private let inFlight = DispatchSemaphore(value: 3)
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
@@ -45,8 +49,9 @@ final class RawPreviewRenderer: NSObject, MTKViewDelegate {
     private var framesSinceConnection = 0
     var fill = false
 
-    init(event: @escaping (RawPreviewEvent) -> Void) {
+    init(event: @escaping (RawPreviewEvent) -> Void, source: RawFrameSource? = nil) {
         self.event = event
+        self.source = source
     }
 
     deinit {
@@ -85,12 +90,12 @@ final class RawPreviewRenderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let time = CACurrentMediaTime()
-        if reader != nil && time - lastFrame > 1.5 {
+        if source == nil, reader != nil && time - lastFrame > 1.5 {
             CaptureFrameReaderClose(reader)
             reader = nil
             sequence = 0
         }
-        if reader == nil && time - lastConnectionAttempt > 0.75 {
+        if source == nil, reader == nil && time - lastConnectionAttempt > 0.75 {
             lastConnectionAttempt = time
             var error: Int32 = 0
             reader = CaptureFrameReaderOpen(&error)
@@ -104,10 +109,11 @@ final class RawPreviewRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        guard let reader, let queue, let pipeline,
+        guard source != nil || reader != nil, let queue, let pipeline,
               inFlight.wait(timeout: .now()) == .success else { return }
         let frame = buffers[nextBuffer]
-        let copied = CaptureFrameReaderCopy(reader, sequence, frame.contents(), frame.length)
+        let copied = source?(sequence, frame.contents(), frame.length)
+            ?? CaptureFrameReaderCopy(reader, sequence, frame.contents(), frame.length)
         guard copied != 0,
               let drawable = view.currentDrawable,
               let pass = view.currentRenderPassDescriptor,

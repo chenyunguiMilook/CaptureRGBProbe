@@ -1,6 +1,6 @@
 # CaptureRGBProbe
 
-CaptureRGBProbe 是一个面向 Hagibis 4K（USB `048d:9335`）的 HDMI 全屏预览和原始格式验证项目。iPad 播放器包含 USBDriverKit 驱动，使用独立 USB 音频输入播放声音。Mac 播放器采用同一套取帧协议，另有可单独运行的 USB 命令行验证工具。
+CaptureRGBProbe 是一个面向 Hagibis 4K（USB `048d:9335`）的 HDMI 全屏预览和原始格式验证项目。iPad 版通过 USBDriverKit 取帧，Mac 版通过 App 内置的采集服务取得视频和音频。两个平台默认使用 XRGB24 和开启音频。
 
 ![CaptureRGBProbe 图标](Shared/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png)
 
@@ -17,6 +17,8 @@ CaptureRGBProbe 是一个面向 Hagibis 4K（USB `048d:9335`）的 HDMI 全屏�
 
 iPad 合并版也已完成播放实测。横屏下 Metal 成功显示原生 RGB24，按底行优先排列读取后画面方向正确。播放时 Hagibis 音频路由到 iPad 扬声器，测试片段的混音器峰值为 −34.8 dBFS。音量诊断只记录电平数值。
 
+Mac 合并版也已在 Mac Studio 上验证。播放器正确显示 XRGB24 1080p60 档位的画面，同时读取 48 kHz、16 位 USB 双声道音频。重开 App 后画面和声音自动恢复。测试时 macOS 的媒体输出为 AirPlay，播放器混音器测得 −14.6 dBFS。
+
 P010 实采证明 Mac 可收到 10 位数据。采集卡的静态 UVC 色彩描述给出 BT.709，现有测试没有确认 PQ 或 HLG。默认的 XRGB24 播放路径按 SDR 显示。用已知 HDR 源验证输入、传递函数和显示，才是 HDR 的验收条件。 [USB 视频类色彩描述规范](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/4X/7/f/f/7ff6c10d83d18060ad3fd0c816537e09314a0035.pdf#page=83)
 
 ## 构建和运行
@@ -29,10 +31,10 @@ open DriverProbe/CaptureDriverProbe.xcodeproj
 ```
 
 - **iPad** 选择 `CaptureDriverProbe` 方案。播放器与驱动在同一 App 中。在 iPad 系统设置的 App 页面启用 `Hagibis UVC Probe`，再拔插采集卡的 USB 线。默认格式为 XRGB24，默认请求播放采集卡声音，首次需允许麦克风权限。玩家可以切换等比或填满、调节播放音量、查看音频输出和采集诊断。App 位于前台时保持亮屏，退到后台后恢复系统自动锁屏。 [Apple 的 iPad DriverKit 启用流程](https://developer.apple.com/videos/play/wwdc2022/110373/)
-- **Mac** 选择 `CaptureRGBProbeMac` 方案。Mac GUI 已通过无签名编译，真机签名需要团队获得 `com.apple.developer.driverkit.userclient-access`。签名后将 App 放在「应用程序」，打开 App 并启用驱动，然后在系统设置允许该扩展。当前开发团队尚缺该签名权限，因此 Mac GUI 的直采和声音联动还未实测。 [Apple 的 DriverKit 签名权限](https://developer.apple.com/documentation/driverkit/requesting-entitlements-for-driverkit-development)
+- **Mac** 先安装 `libusb`（可用 `brew install libusb`），再选择 `CaptureRGBProbeMac` 方案，为 App 和 `CaptureUSBHelper` 配置同一 Apple 开发团队。构建可通过 `LIBUSB_PREFIX` 指定静态 `libusb` 的安装位置。若要在较旧的 macOS 使用，请用对应的 `MACOSX_DEPLOYMENT_TARGET` 从源码编译静态库。将签名后的 App 放在「应用程序」，首次打开点「启用采集服务」，按 macOS 提示允许后台运行。之后打开 App 就会以 XRGB24 采集，声音跟随 Mac 当前的媒体输出。播放器打开时会独占采集卡。 [Apple 的后台服务授权流程](https://developer.apple.com/documentation/servicemanagement/updating-your-app-package-installer-to-use-the-new-service-management-api)
 - **系统视频对照版** 用 `make apple-project` 生成独立项目，仅用于比较 iPadOS 内建相机接口的输出。正常使用合并版只需要一个 App。如需切回系统 UVC 路径，先关闭实验驱动并重新插拔采集卡。
 
-播放器的原始帧缓冲区由驱动只读映射给 App。App 检查帧序号后再把完整帧交给 GPU。测试和播放器诊断只保存计数与格式信息。
+iPad 播放器只读映射驱动的原始帧缓冲区。Mac 播放器和采集服务通过匿名的共享缓冲区交换 RGB24 帧和 PCM 音频。播放器检查帧序号后把完整帧交给 GPU。诊断记录格式、帧数与音频电平。
 
 ## Mac 命令行验证
 
@@ -45,7 +47,7 @@ make test
 MacProbe/run-hardware-test
 ```
 
-`--list` 只读描述符。实采脚本会请求管理员授权，临时接管 USB 设备并分别测试 RGB24 和 P010，每种约 8 秒。它检查协商参数、帧字节数和实际收帧率，结果写入 `.build/mac-hardware.txt`。确保 HDMI 信号源有效。若 OBS 空闲，脚本会暂时退出 OBS，测试结束后重开。
+`--list` 只读描述符。实采脚本会请求管理员授权，临时接管 USB 设备并分别测试 RGB24 和 P010，每种约 8 秒。它检查协商参数、帧字节数和实际收帧率，结果写入 `.build/mac-hardware.txt`。也可在退出播放器后运行 `sudo .build/capture-rgb-probe --rgb24-audio --detach-driver`，同时计数视频帧和 PCM 音频采样。确保 HDMI 信号源有效。若 OBS 空闲，实采脚本会暂时退出 OBS，测试结束后重开。
 
 ## 图标与许可证
 

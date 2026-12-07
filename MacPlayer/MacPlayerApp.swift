@@ -1,12 +1,11 @@
 import AppKit
 import SwiftUI
 import OSLog
-import SystemExtensions
 
 @main
 struct MacPlayerApp: App {
     var body: some Scene {
-        WindowGroup {
+        Window("CaptureRGBProbe", id: "player") {
             MacPlayerView()
                 .frame(minWidth: 480, minHeight: 270)
         }
@@ -16,17 +15,19 @@ struct MacPlayerApp: App {
 
 private struct MacPlayerView: View {
     @StateObject private var audio = MacCaptureAudio()
-    @StateObject private var activation = MacDriverActivation()
+    @StateObject private var capture = MacUSBSession()
     @State private var receiving = false
     @State private var controls = true
-    @State private var videoStatus = String(localized: "Waiting for XRGB24 over USBDriverKit")
     @AppStorage("audioEnabled") private var audioEnabled = true
     @AppStorage("fillPreview") private var fillPreview = false
 
     var body: some View {
         ZStack {
             Color.black
-            RawPreview(fill: fillPreview, event: videoEvent)
+            if let region = capture.region {
+                RawPreview(fill: fillPreview, source: region.copyFrame, event: videoEvent)
+                    .id(capture.streaming)
+            }
             Rectangle()
                 .fill(.clear)
                 .contentShape(Rectangle())
@@ -37,10 +38,10 @@ private struct MacPlayerView: View {
             if controls || !receiving {
                 VStack {
                     HStack {
-                        Text(receiving ? "Hagibis 4K  ·  XRGB24  ·  1080p60  ·  SDR" : videoStatus)
+                        Text(receiving ? "Hagibis 4K  ·  XRGB24  ·  1080p60  ·  SDR" : capture.status)
                         Spacer()
-                        if !receiving {
-                            Button("Enable driver") { activation.activate() }
+                        if capture.needsSetup {
+                            Button("Enable capture service") { capture.setup() }
                         }
                         Button {
                             NSApplication.shared.keyWindow?.toggleFullScreen(nil)
@@ -50,10 +51,6 @@ private struct MacPlayerView: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: .rect(cornerRadius: 12))
-                    if let status = activation.status, !receiving {
-                        Text(status).font(.callout).padding(8)
-                            .background(.regularMaterial, in: .rect(cornerRadius: 8))
-                    }
                     Spacer()
                     HStack {
                         Button { audioEnabled.toggle() } label: {
@@ -79,14 +76,29 @@ private struct MacPlayerView: View {
                 .padding(14)
             }
         }
+        .onChange(of: capture.streaming) { _, streaming in
+            if !streaming { receiving = false }
+        }
         .preferredColorScheme(.dark)
-        .task(id: audioEnabled) {
-            await audio.configure(enabled: audioEnabled)
-            guard audioEnabled else { return }
+        .task {
             while !Task.isCancelled {
+                capture.refresh()
                 try? await Task.sleep(for: .seconds(1))
-                if !Task.isCancelled { audio.updateRoute() }
             }
+        }
+        .task(id: audioEnabled && capture.streaming) {
+            guard audioEnabled, capture.streaming, let region = capture.region else {
+                audio.stop()
+                return
+            }
+            while !Task.isCancelled {
+                audio.updateRoute(region)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        .onDisappear {
+            capture.stop()
+            audio.stop()
         }
     }
 
@@ -95,52 +107,14 @@ private struct MacPlayerView: View {
         switch event {
         case .frame:
             receiving = true
-            log.notice("Metal rendered native 1920×1080 RGB24 from USBDriverKit")
+            log.notice("Metal rendered native 1920×1080 RGB24 from USB")
         case .presented(let frames):
             log.notice("Metal completed \(frames, privacy: .public) raw RGB24 frames")
-        case .waiting(let error):
-            receiving = false
-            videoStatus = String(localized: "Waiting for XRGB24 over USBDriverKit")
-            log.notice("USBDriverKit reader status: \(error, privacy: .public)")
         case .failure:
             receiving = false
-            videoStatus = String(localized: "Could not render XRGB24")
-            log.error("Could not render USBDriverKit RGB24")
+            log.error("Could not render USB RGB24")
+        case .waiting:
+            receiving = false
         }
-    }
-}
-
-final class MacDriverActivation: NSObject, ObservableObject, OSSystemExtensionRequestDelegate {
-    @Published private(set) var status: String?
-
-    func activate() {
-        status = String(localized: "Requesting driver activation…")
-        let request = OSSystemExtensionRequest.activationRequest(
-            forExtensionWithIdentifier: "com.chenyungui.CaptureRGBProbe.DriverLab.HagibisUVC", queue: .main
-        )
-        request.delegate = self
-        OSSystemExtensionManager.shared.submitRequest(request)
-    }
-
-    func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
-        status = String(localized: "Approve the Hagibis driver in System Settings.")
-    }
-
-    func request(_ request: OSSystemExtensionRequest,
-                 actionForReplacingExtension existing: OSSystemExtensionProperties,
-                 withExtension replacement: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction {
-        .replace
-    }
-
-    func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
-        status = result == .willCompleteAfterReboot
-            ? String(localized: "Driver activation will finish after restarting the Mac.")
-            : String(localized: "Driver enabled. Reconnect the USB cable if needed.")
-    }
-
-    func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
-        let failure = error as NSError
-        status = String(localized: "Driver activation failed (\(failure.domain) \(failure.code)).")
-        Logger(subsystem: "CaptureRGBProbe", category: "driver").error("\(failure, privacy: .public)")
     }
 }

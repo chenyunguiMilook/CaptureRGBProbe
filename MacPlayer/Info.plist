@@ -11,7 +11,5 @@
     <key>CFBundleShortVersionString</key><string>0.2</string>
     <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
-    <key>NSMicrophoneUsageDescription</key><string>Play the audio coming from the external capture card.</string>
-    <key>NSSystemExtensionUsageDescription</key><string>Enable native RGB24 video from the Hagibis 4K capture card.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

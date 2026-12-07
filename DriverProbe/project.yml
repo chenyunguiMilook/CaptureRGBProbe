@@ -22,7 +22,7 @@ targets:
       - path: ../AppleProbe
         excludes: [Info.plist]
       - path: ../Shared
-        excludes: [FrameStream.h, DriverFrames.h]
+        excludes: [FrameStream.h, DriverFrames.h, MacCaptureMemory.c, MacCaptureMemory.h]
 
     settings:
       base:
@@ -65,23 +65,63 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: ../MacPlayer
-        excludes: [Info.plist, Mac.entitlements]
+        excludes: [Info.plist]
       - path: ../Shared
-        excludes: [FrameStream.h, DriverFrames.h]
+        excludes: [FrameStream.h, DriverFrames.h, MacCaptureMemory.h]
+      - path: ../MacService/BridgeAPI.swift
     settings:
       base:
         SWIFT_VERSION: "5.0"
-        SWIFT_OBJC_BRIDGING_HEADER: ../Shared/DriverFrames.h
+        SWIFT_OBJC_BRIDGING_HEADER: ../MacService/PlayerBridge.h
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe.DriverLab
         PRODUCT_NAME: CaptureRGBProbe
         INFOPLIST_FILE: ../MacPlayer/Info.plist
-        CODE_SIGN_ENTITLEMENTS: ../MacPlayer/Mac.entitlements
         ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
         ARCHS: arm64
     dependencies:
       - sdk: IOKit.framework
-      - sdk: SystemExtensions.framework
-      - target: HagibisUVCProbe
-        embed: true
-        codeSign: false
+      - sdk: ServiceManagement.framework
+      - target: CaptureUSBHelper
+        embed: false
+        link: false
+    postBuildScripts:
+      - name: Embed capture helper
+        inputFiles:
+          - $(BUILT_PRODUCTS_DIR)/CaptureUSBHelper
+          - $(SRCROOT)/../MacService/com.chenyungui.CaptureRGBProbe.usb.plist
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/Helpers/CaptureUSBHelper
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchDaemons/com.chenyungui.CaptureRGBProbe.usb.plist
+        script: |
+          set -e
+          install -d "$(dirname "$SCRIPT_OUTPUT_FILE_0")" "$(dirname "$SCRIPT_OUTPUT_FILE_1")"
+          install -m 755 "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+          install -m 644 "$SCRIPT_INPUT_FILE_1" "$SCRIPT_OUTPUT_FILE_1"
+  CaptureUSBHelper:
+    type: tool
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: ../MacService
+        excludes: [PlayerBridge.h, com.chenyungui.CaptureRGBProbe.usb.plist]
+      - path: ../MacProbe/probe.c
+      - path: ../MacProbe/usb_audio.c
+      - path: ../Shared/MacCaptureMemory.c
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: ../MacService/ServiceBridge.h
+        PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe.usb.helper
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+        ARCHS: arm64
+        LIBUSB_PREFIX: /opt/homebrew/opt/libusb
+        HEADER_SEARCH_PATHS: '$(LIBUSB_PREFIX)/include/libusb-1.0'
+        GCC_PREPROCESSOR_DEFINITIONS: '$(inherited) CAPTURE_USB_SERVICE'
+        OTHER_LDFLAGS: '$(inherited) $(LIBUSB_PREFIX)/lib/libusb-1.0.a'
+    dependencies:
+      - sdk: IOKit.framework
+      - sdk: CoreFoundation.framework
+      - sdk: Security.framework

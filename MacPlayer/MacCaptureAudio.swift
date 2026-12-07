@@ -10,95 +10,66 @@ final class MacCaptureAudio: ObservableObject {
     }
     @Published private(set) var status = String(localized: "Audio is off")
     private var engine: AVAudioEngine?
-    private var inputID: AudioObjectID?
     private var outputID: AudioObjectID?
-    private var permission = false
+    private var meterInstalled = false
     private let log = Logger(subsystem: "CaptureRGBProbe", category: "audio")
 
-    func configure(enabled: Bool) async {
-        if !enabled {
-            engine?.stop()
-            engine = nil
-            status = String(localized: "Audio is off")
-            return
-        }
-        permission = await AVCaptureDevice.requestAccess(for: .audio)
-        guard !Task.isCancelled else { return }
-        if permission {
-            updateRoute()
-        } else {
-            status = String(localized: "Microphone access is required")
-        }
+    func stop() {
+        resetEngine()
+        status = String(localized: "Audio is off")
     }
 
-    func updateRoute() {
-        guard permission else { return }
-        guard let input = Self.captureDevice() else {
-            engine?.stop()
-            engine = nil
-            status = String(localized: "No USB audio input")
-            return
-        }
-        let output = Self.deviceProperty(
-            AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice
-        )
-        if engine?.isRunning == true, input == inputID, output == outputID { return }
-        engine?.stop()
-        engine = nil
-
+    func updateRoute(_ region: MacCaptureRegion) {
+        let output = Self.deviceProperty(AudioObjectID(kAudioObjectSystemObject),
+                                         kAudioHardwarePropertyDefaultOutputDevice)
+        if engine?.isRunning == true, outputID == output { return }
+        resetEngine()
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else { return }
         let candidate = AVAudioEngine()
-        let node = candidate.inputNode
-        guard let unit = node.audioUnit else {
-            status = String(localized: "Could not start USB audio")
-            return
+        let cursor = USBPlaybackCursor(region: region)
+        let source = AVAudioSourceNode(format: format) { _, _, count, buffers in
+            cursor.render(count: count, buffers: buffers)
         }
-        var chosen = input
-        let selected = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
-                                            kAudioUnitScope_Global, 0, &chosen,
-                                            UInt32(MemoryLayout<AudioObjectID>.size))
-        guard selected == noErr else {
-            status = String(localized: "Could not start USB audio")
-            log.error("USB input selection error: \(selected, privacy: .public)")
-            return
-        }
-        let format = node.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else {
-            status = String(localized: "No USB audio input")
-            return
-        }
-        candidate.connect(node, to: candidate.mainMixerNode, format: format)
-        candidate.mainMixerNode.outputVolume = Float(volume)
+        candidate.attach(source)
+        let mixer = candidate.mainMixerNode
+        candidate.connect(source, to: mixer, format: format)
+        mixer.outputVolume = Float(volume)
         do {
             try candidate.start()
             engine = candidate
-            inputID = input
             outputID = output
             let actualOutput = candidate.outputNode.audioUnit.flatMap(Self.currentDevice) ?? output
             let name = actualOutput.flatMap(Self.deviceName) ?? String(localized: "System output")
             status = String(localized: "Audio output: \(name)")
-            log.notice("Hagibis audio to \(name, privacy: .public), input channels \(format.channelCount)")
+            log.notice("Hagibis USB stereo PCM playback → \(name, privacy: .public)")
+            let outputFormat = mixer.outputFormat(forBus: 0)
+            if outputFormat.sampleRate > 0, outputFormat.channelCount > 0,
+               outputFormat.commonFormat == .pcmFormatFloat32 {
+                let meter = PlaybackPeakMeter(sampleRate: outputFormat.sampleRate)
+                mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { [log] buffer, _ in
+                    guard let peak = meter.measure(buffer) else { return }
+                    if peak > 0 {
+                        let level = 20 * log10(peak)
+                        log.notice("Audio playback peak: \(level, format: .fixed(precision: 1), privacy: .public) dBFS")
+                    } else {
+                        log.notice("Audio playback: silence during the first three seconds")
+                    }
+                }
+                meterInstalled = true
+            }
         } catch {
             status = String(localized: "Could not start USB audio")
             log.error("\(error.localizedDescription, privacy: .public)")
         }
     }
 
-    private static func captureDevice() -> AudioObjectID? {
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var address = property(kAudioHardwarePropertyDevices)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return nil }
-        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        let read = ids.withUnsafeMutableBytes {
-            AudioObjectGetPropertyData(system, &address, 0, nil, &size, $0.baseAddress!)
+    private func resetEngine() {
+        if meterInstalled {
+            engine?.mainMixerNode.removeTap(onBus: 0)
+            meterInstalled = false
         }
-        guard read == noErr else { return nil }
-        return ids.first { id in
-            guard deviceName(id)?.localizedCaseInsensitiveContains("Hagibis") == true else { return false }
-            var address = property(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
-            var size: UInt32 = 0
-            return AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr && size > 0
-        }
+        engine?.stop()
+        engine = nil
     }
 
     private static func currentDevice(_ unit: AudioUnit) -> AudioObjectID? {
@@ -126,5 +97,27 @@ final class MacCaptureAudio: ObservableObject {
     private static func property(_ selector: AudioObjectPropertySelector,
                                  scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    }
+}
+
+// Only the audio render callback mutates this cursor.
+private final class USBPlaybackCursor: @unchecked Sendable {
+    private let region: MacCaptureRegion
+    private var frame = UInt64.max
+    private var epoch: UInt32 = 0
+
+    init(region: MacCaptureRegion) {
+        self.region = region
+    }
+
+    func render(count: AVAudioFrameCount, buffers: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+        let channels = UnsafeMutableAudioBufferListPointer(buffers)
+        guard channels.count == 2,
+              let left = channels[0].mData?.assumingMemoryBound(to: Float.self),
+              let right = channels[1].mData?.assumingMemoryBound(to: Float.self) else {
+            return kAudio_ParamError
+        }
+        CaptureReadStereo(region.memory, &frame, &epoch, left, right, count)
+        return noErr
     }
 }
