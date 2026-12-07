@@ -30,6 +30,24 @@ private struct PlayerView: View {
     @AppStorage("automaticHDR") private var automaticHDR = true
     @State private var controlsVisible = true
     @State private var diagnosticsVisible = false
+    @State private var controlsActivity = 0
+    @State private var adjustingVolume = false
+#if CAPTURE_DRIVERKIT
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @AppStorage("didHandleDriverSetup") private var didHandleDriverSetup = false
+    @State private var driverSetupVisible = false
+
+    private var shouldGuideDriverSetup: Bool {
+        probe.canGuideDriverSetup && probe.formats.isEmpty && scenePhase == .active && !didHandleDriverSetup
+    }
+
+    private func openDriverSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            openURL(url)
+        }
+    }
+#endif
 
     var body: some View {
         ZStack {
@@ -54,16 +72,24 @@ private struct PlayerView: View {
 
             if probe.formats.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: "cable.connector")
-                        .font(.title2)
-                        .accessibilityHidden(true)
-                    Text(probe.videoStatus.isEmpty ? probe.deviceName : probe.videoStatus)
-                        .font(.headline)
+                    VStack(spacing: 8) {
+                        Image(systemName: "cable.connector")
+                            .font(.title2)
+                            .accessibilityHidden(true)
+                        Text(probe.videoStatus.isEmpty ? probe.deviceName : probe.videoStatus)
+                            .font(.headline)
+                    }
+                    .allowsHitTesting(false)
+#if CAPTURE_DRIVERKIT
+                    if probe.canGuideDriverSetup {
+                        Button("Open Settings", action: openDriverSettings)
+                            .buttonStyle(.bordered)
+                    }
+#endif
                 }
-                .allowsHitTesting(false)
             }
 
-            if controlsVisible {
+            if controlsVisible || probe.formats.isEmpty {
                 VStack(spacing: 12) {
                     controls
                     Spacer(minLength: 0)
@@ -71,17 +97,43 @@ private struct PlayerView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
+                .simultaneousGesture(TapGesture().onEnded { controlsActivity += 1 })
             }
         }
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
-        .persistentSystemOverlays(controlsVisible ? .automatic : .hidden)
+        .persistentSystemOverlays(controlsVisible || probe.formats.isEmpty ? .automatic : .hidden)
+        .autoHidePlaybackControls($controlsVisible,
+                                  whenPlaying: !probe.formats.isEmpty && !adjustingVolume && !diagnosticsVisible,
+                                  activity: controlsActivity)
         .onGeometryChange(for: Bool.self, of: { $0.size.width > $0.size.height }) { isWide in
             probe.noteLayout(wide: isWide)
         }
         .sheet(isPresented: $diagnosticsVisible) {
             diagnostics
         }
+#if CAPTURE_DRIVERKIT
+        .onChange(of: probe.formats.isEmpty, initial: true) { _, waiting in
+            if !waiting { didHandleDriverSetup = true }
+        }
+        .task(id: shouldGuideDriverSetup) {
+            guard shouldGuideDriverSetup else { return }
+            do {
+                try await Task.sleep(for: .seconds(2))
+            } catch {
+                return
+            }
+            guard shouldGuideDriverSetup else { return }
+            didHandleDriverSetup = true
+            driverSetupVisible = true
+        }
+        .alert("Enable the capture card driver", isPresented: $driverSetupVisible) {
+            Button("Open Settings", action: openDriverSettings)
+            Button("Later", role: .cancel) {}
+        } message: {
+            Text("Connect the capture card, then open Drivers in Settings and turn on Hagibis UVC Probe. Return here and reconnect the card if the picture does not appear.")
+        }
+#endif
     }
 
     private var controls: some View {
@@ -104,7 +156,7 @@ private struct PlayerView: View {
 
     private var sourceSummary: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(probe.formats.isEmpty ? "HDMI preview" : probe.deviceName.trimmingCharacters(in: .whitespaces))
+            Text(probe.formats.isEmpty ? String(localized: "HDMI preview") : probe.deviceName.trimmingCharacters(in: .whitespaces))
                 .font(.headline)
             if let format = probe.selectedFormat {
                 Text(probe.activeFPS.map { format.summary(fps: $0) } ?? format.dimensions)
@@ -213,6 +265,8 @@ private struct PlayerView: View {
             set: { probe.setVolume($0) }
         ), in: 0...1) {
             Text("Playback volume")
+        } onEditingChanged: { editing in
+            adjustingVolume = editing
         }
         .accessibilityValue(probe.volume.formatted(.percent.precision(.fractionLength(0))))
         .accessibilityIdentifier("playbackVolume")

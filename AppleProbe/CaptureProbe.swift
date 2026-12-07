@@ -55,6 +55,9 @@ final class CaptureProbe: ObservableObject {
     @Published private(set) var formats: [ProbeFormat] = []
     @Published private(set) var selected = 0
     @Published private(set) var reportURL: URL?
+#if CAPTURE_DRIVERKIT
+    @Published private(set) var canGuideDriverSetup = false
+#endif
 
     private let video = VideoProbe()
     private let audioEngine = AVAudioEngine()
@@ -114,6 +117,9 @@ final class CaptureProbe: ObservableObject {
         if UserDefaults.standard.object(forKey: "audioEnabled") as? Bool ?? true {
             await enableAudio()
         }
+#if CAPTURE_DRIVERKIT
+        canGuideDriverSetup = direct
+#endif
         if !direct {
             if await AVCaptureDevice.requestAccess(for: .video) {
                 video.refresh()

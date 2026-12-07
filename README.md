@@ -30,12 +30,14 @@ make driver-project
 open DriverProbe/CaptureDriverProbe.xcodeproj
 ```
 
-- **iPad** 选择 `CaptureDriverProbe` 方案。播放器与驱动在同一 App 中。在 iPad 系统设置的 App 页面启用 `Hagibis UVC Probe`，再拔插采集卡的 USB 线。默认格式为 XRGB24，默认请求播放采集卡声音，首次需允许麦克风权限。玩家可以切换等比或填满、调节播放音量、查看音频输出和采集诊断。App 位于前台时保持亮屏，退到后台后恢复系统自动锁屏。 [Apple 的 iPad DriverKit 启用流程](https://developer.apple.com/videos/play/wwdc2022/110373/)
+- **iPad** 选择 `CaptureDriverProbe` 方案。播放器与驱动在同一 App 中。首次等待画面时，App 会提示打开设置。在 App 的设置页选「驱动程序」，启用 `Hagibis UVC Probe`，必要时再拔插采集卡的 USB 线。默认格式为 XRGB24，默认请求播放采集卡声音，首次需允许麦克风权限。玩家可以切换等比或填满、调节播放音量、查看音频输出和采集诊断。App 位于前台时保持亮屏，退到后台后恢复系统自动锁屏。 [Apple 的 iPad DriverKit 启用流程](https://developer.apple.com/videos/play/wwdc2022/110373/)
 - **Mac** 先安装 `libusb`（可用 `brew install libusb`），再选择 `CaptureRGBProbeMac` 方案，为 App 和 `CaptureUSBHelper` 配置同一 Apple 开发团队。构建可通过 `LIBUSB_PREFIX` 指定静态 `libusb` 的安装位置。若要在较旧的 macOS 使用，请用对应的 `MACOSX_DEPLOYMENT_TARGET` 从源码编译静态库。将签名后的 App 放在「应用程序」，首次打开点「启用采集服务」，按 macOS 提示允许后台运行。之后打开 App 就会以 XRGB24 采集，声音跟随 Mac 当前的媒体输出。播放器打开时会独占采集卡。 [Apple 的后台服务授权流程](https://developer.apple.com/documentation/servicemanagement/updating-your-app-package-installer-to-use-the-new-service-management-api)
 - **Mac HDR10 测试** 在确认 HDMI 源实际输出 PQ 后，打开 Mac 外接显示器的高动态范围设置，并在播放器的「播放选项」中开启「HDR10（需要 PQ 输入）」。播放器切到 P010。若窗口在 SDR 屏幕上，播放器使用系统色调映射显示。SDR 源请关闭该选项。`make test-hdr` 可以在 Apple Silicon Mac 上核对 Metal 的 PQ 亮度转换。 [Apple 的 HDR 显示设置](https://support.apple.com/zh-cn/102205)
 - **系统视频对照版** 用 `make apple-project` 生成独立项目，仅用于比较 iPadOS 内建相机接口的输出。正常使用合并版只需要一个 App。如需切回系统 UVC 路径，先关闭实验驱动并重新插拔采集卡。
 
 iPad 播放器只读映射驱动的原始帧缓冲区。Mac 播放器和采集服务通过匿名的共享缓冲区交换 RGB24 帧和 PCM 音频。播放器检查帧序号后把完整帧交给 GPU。诊断记录格式、帧数与音频电平。
+
+两端播放器出画后，悬浮控件闲置 5 秒会收起。轻点或点击画面可重新显示控件。
 
 ## Mac 命令行验证
 

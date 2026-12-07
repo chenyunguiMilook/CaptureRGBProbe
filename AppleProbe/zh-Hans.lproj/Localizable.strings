@@ -36,3 +36,7 @@
 "Could not render XRGB24" = "无法显示 XRGB24 画面";
 "Automatic HDR" = "自动 HDR";
 "SDR input" = "当前是 SDR 输入";
+"Enable the capture card driver" = "启用采集卡驱动";
+"Open Settings" = "打开设置";
+"Later" = "稍后";
+"Connect the capture card, then open Drivers in Settings and turn on Hagibis UVC Probe. Return here and reconnect the card if the picture does not appear." = "连接采集卡后，在设置中打开「驱动程序」，启用 Hagibis UVC Probe。返回 App 后如果还没有画面，请重新插拔采集卡。";

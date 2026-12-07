@@ -11,7 +11,7 @@ targets:
   CaptureRGBProbe:
     type: application
     platform: iOS
-    sources: [AppleProbe, Shared/PlaybackPeakMeter.swift]
+    sources: [AppleProbe, Shared/PlaybackPeakMeter.swift, Shared/PlaybackControls.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe

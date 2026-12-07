@@ -18,7 +18,10 @@ targets:
     platform: iOS
     sources:
       - path: Host
-        excludes: [DriverProbeApp.swift, DriverBridge.c, DriverBridge.h, Info.plist, Host.entitlements, zh-Hans.lproj]
+        excludes: [DriverProbeApp.swift, DriverBridge.c, DriverBridge.h, Info.plist, Host.entitlements, zh-Hans.lproj, Settings.bundle]
+      - path: Host/Settings.bundle
+        type: folder
+        buildPhase: resources
       - path: ../AppleProbe
         excludes: [Info.plist]
       - path: ../Shared
@@ -114,6 +117,7 @@ targets:
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: ../MacService/ServiceBridge.h
         PRODUCT_BUNDLE_IDENTIFIER: com.chenyungui.CaptureRGBProbe.usb.helper
+        SKIP_INSTALL: YES
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
         ARCHS: arm64

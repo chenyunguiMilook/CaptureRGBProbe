@@ -18,6 +18,8 @@ private struct MacPlayerView: View {
     @StateObject private var capture = MacUSBSession()
     @State private var receiving = false
     @State private var controls = true
+    @State private var controlsActivity = 0
+    @State private var adjustingVolume = false
     @State private var edr = 1.0
     @AppStorage("audioEnabled") private var audioEnabled = true
     @AppStorage("fillPreview") private var fillPreview = false
@@ -63,14 +65,19 @@ private struct MacPlayerView: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: .rect(cornerRadius: 12))
+                    .onContinuousHover { _ in controlsActivity += 1 }
                     Spacer()
                     HStack {
                         Button { audioEnabled.toggle() } label: {
                             Image(systemName: audioEnabled ? "speaker.wave.2" : "speaker.slash")
                         }
                         .accessibilityLabel(audioEnabled ? "Disable audio" : "Enable audio")
-                        Slider(value: $audio.volume, in: 0...1) { Text("Playback volume") }
-                            .frame(width: 128)
+                        Slider(value: $audio.volume, in: 0...1) {
+                            Text("Playback volume")
+                        } onEditingChanged: { editing in
+                            adjustingVolume = editing
+                        }
+                        .frame(width: 128)
                         Text(audio.status)
                         Spacer()
                         Menu {
@@ -85,8 +92,10 @@ private struct MacPlayerView: View {
                     }
                     .padding(12)
                     .background(.regularMaterial, in: .rect(cornerRadius: 12))
+                    .onContinuousHover { _ in controlsActivity += 1 }
                 }
                 .padding(14)
+                .simultaneousGesture(TapGesture().onEnded { controlsActivity += 1 })
             }
         }
         .onChange(of: capture.streaming) { _, streaming in
@@ -96,6 +105,7 @@ private struct MacPlayerView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .autoHidePlaybackControls($controls, whenPlaying: receiving && !adjustingVolume, activity: controlsActivity)
         .task(id: hdrEnabled) {
             while !Task.isCancelled {
                 capture.refresh(hdr: hdrEnabled)
