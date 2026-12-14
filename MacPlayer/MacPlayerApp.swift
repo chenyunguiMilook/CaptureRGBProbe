@@ -20,6 +20,7 @@ private struct MacPlayerView: View {
     @StateObject private var audio = MacCaptureAudio()
     @StateObject private var capture = MacUSBSession()
     @StateObject private var systemVideo = MacSystemVideo()
+    @State private var displaySleep = PlaybackDisplaySleepAssertion()
     @State private var usingSystemVideo = false
     @State private var receiving = false
     @State private var controls = true
@@ -127,6 +128,9 @@ private struct MacPlayerView: View {
                 edr = 1
             }
         }
+        .onChange(of: playing, initial: true) { _, playing in
+            displaySleep.setPlaybackActive(playing)
+        }
         .preferredColorScheme(.dark)
         .autoHidePlaybackControls($controls, whenPlaying: playing && !adjustingVolume, activity: controlsActivity)
         .task(id: videoMode) {
@@ -136,6 +140,7 @@ private struct MacPlayerView: View {
             await runAudio(audioMode)
         }
         .onDisappear {
+            displaySleep.setPlaybackActive(false)
             capture.stop()
             audio.stop()
             Task { await systemVideo.stop() }
